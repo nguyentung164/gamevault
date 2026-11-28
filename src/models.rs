@@ -1,0 +1,1227 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    #[default]
+    List,
+    Grid,
+    Table,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ThemePreset {
+    #[default]
+    DefaultDark,
+    DefaultLight,
+    CatppuccinMocha,
+    CatppuccinLatte,
+    #[serde(alias = "MidnightIndigo")]
+    MatchaNight,
+    #[serde(alias = "LinearPaper")]
+    MatchaMilk,
+    #[serde(alias = "OledBlack")]
+    SakuraDusk,
+    RosePineDawn,
+    Nord,
+    #[serde(alias = "NordSnow")]
+    SkyCloud,
+}
+
+impl ThemePreset {
+    pub const LIGHT: [Self; 5] = [
+        Self::DefaultLight,
+        Self::CatppuccinLatte,
+        Self::MatchaMilk,
+        Self::SkyCloud,
+        Self::RosePineDawn,
+    ];
+
+    pub const DARK: [Self; 5] = [
+        Self::DefaultDark,
+        Self::CatppuccinMocha,
+        Self::MatchaNight,
+        Self::SakuraDusk,
+        Self::Nord,
+    ];
+
+    pub const ALL: [Self; 10] = [
+        Self::DefaultLight,
+        Self::CatppuccinLatte,
+        Self::MatchaMilk,
+        Self::SkyCloud,
+        Self::RosePineDawn,
+        Self::DefaultDark,
+        Self::CatppuccinMocha,
+        Self::MatchaNight,
+        Self::SakuraDusk,
+        Self::Nord,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DefaultDark => "Arc Warm Tối",
+            Self::DefaultLight => "Arc Warm Sáng",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::MatchaNight => "Matcha Night",
+            Self::MatchaMilk => "Matcha Milk",
+            Self::SakuraDusk => "Sakura Dusk",
+            Self::RosePineDawn => "Rosé Pine Dawn",
+            Self::Nord => "Nord Frost",
+            Self::SkyCloud => "Sky Cloud",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(
+            self,
+            Self::DefaultDark
+                | Self::CatppuccinMocha
+                | Self::MatchaNight
+                | Self::SakuraDusk
+                | Self::Nord
+        )
+    }
+
+    /// Paired Light <-> Dark counterpart for the quick Sun/Moon toggle in Titlebar.
+    pub fn toggled_counterpart(self) -> Self {
+        match self {
+            Self::DefaultDark => Self::DefaultLight,
+            Self::DefaultLight => Self::DefaultDark,
+            Self::CatppuccinMocha => Self::CatppuccinLatte,
+            Self::CatppuccinLatte => Self::CatppuccinMocha,
+            Self::MatchaNight => Self::MatchaMilk,
+            Self::MatchaMilk => Self::MatchaNight,
+            Self::Nord => Self::SkyCloud,
+            Self::SkyCloud => Self::Nord,
+            Self::SakuraDusk => Self::RosePineDawn,
+            Self::RosePineDawn => Self::SakuraDusk,
+        }
+    }
+}
+
+/// Curated compact "business-cool" sans-serif UI fonts (all verified full Vietnamese diacritics on Windows).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum UiFont {
+    #[default]
+    #[serde(alias = "SegoeVariable")]
+    System,
+    Calibri,
+    #[serde(alias = "Montserrat")]
+    BahnschriftCompact,
+    Bahnschrift,
+    Lato,
+    Roboto,
+}
+
+impl UiFont {
+    pub const ALL: [Self; 6] = [
+        Self::System,
+        Self::Calibri,
+        Self::BahnschriftCompact,
+        Self::Bahnschrift,
+        Self::Lato,
+        Self::Roboto,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Segoe UI",
+            Self::Calibri => "Calibri",
+            Self::BahnschriftCompact => "Bahnschrift Compact",
+            Self::Bahnschrift => "Bahnschrift",
+            Self::Lato => "Lato",
+            Self::Roboto => "Roboto",
+        }
+    }
+
+    pub fn style_tag(self) -> &'static str {
+        match self {
+            Self::System => "Mặc định",
+            Self::Calibri => "Gọn nhẹ",
+            Self::BahnschriftCompact => "Siêu gọn DIN",
+            Self::Bahnschrift => "Kỹ thuật DIN",
+            Self::Lato => "Thanh lịch",
+            Self::Roboto => "Business",
+        }
+    }
+
+    /// Exact font family name passed to GPUI text system.
+    pub fn family_name(self) -> &'static str {
+        match self {
+            Self::System => "Segoe UI",
+            Self::Calibri => "Calibri",
+            Self::BahnschriftCompact => "Bahnschrift SemiCondensed",
+            Self::Bahnschrift => "Bahnschrift",
+            Self::Lato => "Lato",
+            Self::Roboto => "Roboto",
+        }
+    }
+}
+
+pub const UI_FONT_SIZE_MIN: f32 = 13.0;
+pub const UI_FONT_SIZE_MAX: f32 = 20.0;
+pub const UI_FONT_SIZE_DEFAULT: f32 = 16.0;
+
+pub fn clamp_ui_font_size(size_px: f32) -> f32 {
+    if !size_px.is_finite() {
+        return UI_FONT_SIZE_DEFAULT;
+    }
+    size_px.round().clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostPreferences {
+    #[serde(default = "default_preferred_hosts")]
+    pub preferred_order: Vec<String>,
+    #[serde(default)]
+    pub hidden_hosts: Vec<String>,
+    #[serde(default)]
+    pub external_downloader_cmd: String,
+}
+
+pub fn default_preferred_hosts() -> Vec<String> {
+    vec![
+        "Gofile".into(),
+        "Buzzheavier".into(),
+        "FuckingFast".into(),
+        "Pixeldrain".into(),
+        "DataNodes".into(),
+        "MEGA".into(),
+        "Google Drive".into(),
+        "1Fichier".into(),
+        "MediaFire".into(),
+        "Direct Link".into(),
+        "Magnet / Torrent".into(),
+        "Torrent".into(),
+    ]
+}
+
+impl Default for HostPreferences {
+    fn default() -> Self {
+        Self {
+            preferred_order: default_preferred_hosts(),
+            hidden_hosts: Vec::new(),
+            external_downloader_cmd: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateHistoryEntry {
+    pub from_version: Option<String>,
+    pub to_version: String,
+    pub site_name: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatchedSource {
+    pub site_id: String,
+    pub site_name: String,
+    pub page_url: String,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum PlayStatus {
+    #[default]
+    None,
+    Playing,
+    Backlog,
+    Completed,
+    Paused,
+}
+
+impl PlayStatus {
+    pub const ALL: [Self; 5] = [
+        Self::Playing,
+        Self::Backlog,
+        Self::Completed,
+        Self::Paused,
+        Self::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Chưa gắn",
+            Self::Playing => "Đang chơi",
+            Self::Backlog => "Chờ chơi",
+            Self::Completed => "Hoàn thành",
+            Self::Paused => "Tạm dừng",
+        }
+    }
+
+    pub fn pill_label(self) -> &'static str {
+        match self {
+            Self::None => "Bỏ",
+            Self::Playing => "Đang chơi",
+            Self::Backlog => "Chờ chơi",
+            Self::Completed => "Hoàn thành",
+            Self::Paused => "Tạm dừng",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum SortBy {
+    #[default]
+    Alphabet,
+    Size,
+    InstallDate,
+    Playtime,
+}
+
+impl SortBy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Alphabet => "A–Z",
+            Self::Size => "Kích thước",
+            Self::InstallDate => "Ngày cài",
+            Self::Playtime => "Giờ chơi",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum SortDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
+impl SortDirection {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WishlistItem {
+    pub id: String,
+    pub title: String,
+    pub clean_name: String,
+    pub site_name: String,
+    pub page_url: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub saved_at: DateTime<Utc>,
+    #[serde(default)]
+    pub latest_seen_version: Option<String>,
+    #[serde(default)]
+    pub latest_seen_url: Option<String>,
+    #[serde(default)]
+    pub latest_seen_site: Option<String>,
+    #[serde(default)]
+    pub has_new_release: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum TableColumn {
+    Name,
+    Drive,
+    Size,
+    LocalVersion,
+    RemoteVersion,
+    Status,
+    InstallDate,
+    PlayStatus,
+    Tags,
+    SourceSite,
+    DownloadLinks,
+    Playtime,
+    LastPlayed,
+    SteamAppId,
+    VersionSource,
+    FolderPath,
+    Notes,
+    Actions,
+}
+
+impl TableColumn {
+    pub const ALL: [Self; 18] = [
+        Self::Name,
+        Self::Drive,
+        Self::Size,
+        Self::LocalVersion,
+        Self::RemoteVersion,
+        Self::Status,
+        Self::InstallDate,
+        Self::PlayStatus,
+        Self::Tags,
+        Self::SourceSite,
+        Self::DownloadLinks,
+        Self::Playtime,
+        Self::LastPlayed,
+        Self::SteamAppId,
+        Self::VersionSource,
+        Self::FolderPath,
+        Self::Notes,
+        Self::Actions,
+    ];
+
+    pub const COMPACT: [Self; 6] = [
+        Self::Name,
+        Self::Drive,
+        Self::Size,
+        Self::LocalVersion,
+        Self::Status,
+        Self::Actions,
+    ];
+
+    pub const STANDARD: [Self; 10] = [
+        Self::Name,
+        Self::Drive,
+        Self::Size,
+        Self::LocalVersion,
+        Self::RemoteVersion,
+        Self::Status,
+        Self::InstallDate,
+        Self::PlayStatus,
+        Self::Tags,
+        Self::Actions,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Tên game",
+            Self::Drive => "Ổ đĩa",
+            Self::Size => "Dung lượng",
+            Self::LocalVersion => "Bản máy",
+            Self::RemoteVersion => "Bản web",
+            Self::Status => "Trạng thái",
+            Self::InstallDate => "Ngày cài",
+            Self::PlayStatus => "Tiến độ",
+            Self::Tags => "Thẻ / Việt hóa",
+            Self::SourceSite => "Nguồn web",
+            Self::DownloadLinks => "Link tải",
+            Self::Playtime => "Giờ chơi",
+            Self::LastPlayed => "Chơi gần nhất",
+            Self::SteamAppId => "Steam AppID",
+            Self::VersionSource => "Nguồn ver",
+            Self::FolderPath => "Thư mục",
+            Self::Notes => "Ghi chú",
+            Self::Actions => "Tác vụ",
+        }
+    }
+
+    pub fn is_required(self) -> bool {
+        matches!(self, Self::Name)
+    }
+
+    pub fn default_width(self) -> f32 {
+        match self {
+            Self::Name => 270.0,
+            Self::Drive => 54.0,
+            Self::Size => 92.0,
+            Self::LocalVersion => 116.0,
+            Self::RemoteVersion => 114.0,
+            Self::Status => 104.0,
+            Self::InstallDate => 98.0,
+            Self::PlayStatus => 102.0,
+            Self::Tags => 150.0,
+            Self::SourceSite => 136.0,
+            Self::DownloadLinks => 84.0,
+            Self::Playtime => 86.0,
+            Self::LastPlayed => 108.0,
+            Self::SteamAppId => 96.0,
+            Self::VersionSource => 116.0,
+            Self::FolderPath => 240.0,
+            Self::Notes => 180.0,
+            Self::Actions => 88.0,
+        }
+    }
+
+    pub fn min_width(self) -> f32 {
+        match self {
+            Self::Name => 150.0,
+            Self::Drive => 44.0,
+            Self::Actions => 74.0,
+            Self::FolderPath | Self::Notes | Self::Tags => 90.0,
+            _ => 64.0,
+        }
+    }
+
+    pub fn max_width(self) -> f32 {
+        match self {
+            Self::Name | Self::FolderPath | Self::Notes => 640.0,
+            Self::Tags | Self::SourceSite => 380.0,
+            _ => 280.0,
+        }
+    }
+
+    pub fn is_right_aligned(self) -> bool {
+        matches!(
+            self,
+            Self::Size | Self::Playtime | Self::DownloadLinks | Self::Actions
+        )
+    }
+
+    pub fn sort_key(self) -> Option<SortBy> {
+        match self {
+            Self::Name => Some(SortBy::Alphabet),
+            Self::Size => Some(SortBy::Size),
+            Self::InstallDate => Some(SortBy::InstallDate),
+            Self::Playtime => Some(SortBy::Playtime),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TablePreferences {
+    #[serde(default = "default_table_columns")]
+    pub visible_columns: Vec<TableColumn>,
+    #[serde(default)]
+    pub column_widths: HashMap<TableColumn, f32>,
+}
+
+pub fn default_table_columns() -> Vec<TableColumn> {
+    TableColumn::STANDARD.to_vec()
+}
+
+impl Default for TablePreferences {
+    fn default() -> Self {
+        Self {
+            visible_columns: default_table_columns(),
+            column_widths: HashMap::new(),
+        }
+    }
+}
+
+impl TablePreferences {
+    pub fn is_visible(&self, col: TableColumn) -> bool {
+        col.is_required() || self.visible_columns.contains(&col)
+    }
+
+    pub fn width_of(&self, col: TableColumn) -> f32 {
+        self.column_widths
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| col.default_width())
+            .clamp(col.min_width(), col.max_width())
+    }
+
+    pub fn set_width(&mut self, col: TableColumn, width: f32) {
+        if !width.is_finite() {
+            return;
+        }
+        let clamped = width.round().clamp(col.min_width(), col.max_width());
+        self.column_widths.insert(col, clamped);
+    }
+
+    pub fn toggle_column(&mut self, col: TableColumn) {
+        if col.is_required() {
+            return;
+        }
+        if let Some(pos) = self.visible_columns.iter().position(|c| *c == col) {
+            self.visible_columns.remove(pos);
+        } else {
+            self.visible_columns.push(col);
+            self.normalize_order();
+        }
+    }
+
+    pub fn set_columns(&mut self, cols: &[TableColumn]) {
+        self.visible_columns = cols.to_vec();
+        if !self.visible_columns.contains(&TableColumn::Name) {
+            self.visible_columns.insert(0, TableColumn::Name);
+        }
+        self.normalize_order();
+    }
+
+    pub fn reset_widths(&mut self) {
+        self.column_widths.clear();
+    }
+
+    pub fn ordered_visible(&self, include_drive: bool) -> Vec<TableColumn> {
+        TableColumn::ALL
+            .into_iter()
+            .filter(|c| self.is_visible(*c) && (include_drive || *c != TableColumn::Drive))
+            .collect()
+    }
+
+    fn normalize_order(&mut self) {
+        let current = self.visible_columns.clone();
+        self.visible_columns = TableColumn::ALL
+            .into_iter()
+            .filter(|c| c.is_required() || current.contains(c))
+            .collect();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppData {
+    #[serde(default)]
+    pub scan_folders: Vec<ScanFolder>,
+    #[serde(default)]
+    pub sites: Vec<SiteSource>,
+    #[serde(default)]
+    pub games: Vec<GameEntry>,
+    #[serde(default = "default_dark_mode")]
+    pub dark_mode: bool,
+    #[serde(default)]
+    pub use_exe_version_fallback: bool,
+    #[serde(default = "default_true")]
+    pub group_by_drive: bool,
+    #[serde(default)]
+    pub sort_by: SortBy,
+    #[serde(default)]
+    pub sort_dir: SortDirection,
+    #[serde(default)]
+    pub view_mode: ViewMode,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
+    #[serde(default)]
+    pub ui_font: UiFont,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size_px: f32,
+    #[serde(default)]
+    pub inspector_width_px: Option<f32>,
+    #[serde(default)]
+    pub host_prefs: HostPreferences,
+    #[serde(default = "default_true")]
+    pub auto_watch_folders: bool,
+    #[serde(default)]
+    pub auto_check_interval_hours: u32,
+    #[serde(default)]
+    pub custom_collections: Vec<String>,
+    #[serde(default)]
+    pub last_auto_check_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_scan_ms: Option<u64>,
+    #[serde(default)]
+    pub wishlist: Vec<WishlistItem>,
+    #[serde(default)]
+    pub hidden_feed_urls: Vec<String>,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub table_prefs: TablePreferences,
+}
+
+fn default_dark_mode() -> bool {
+    true
+}
+
+fn default_ui_font_size() -> f32 {
+    UI_FONT_SIZE_DEFAULT
+}
+
+impl Default for AppData {
+    fn default() -> Self {
+        Self {
+            scan_folders: Vec::new(),
+            sites: Vec::new(),
+            games: Vec::new(),
+            dark_mode: true,
+            use_exe_version_fallback: false,
+            group_by_drive: true,
+            sort_by: SortBy::Alphabet,
+            sort_dir: SortDirection::Asc,
+            view_mode: ViewMode::List,
+            theme_preset: ThemePreset::DefaultDark,
+            ui_font: UiFont::System,
+            ui_font_size_px: UI_FONT_SIZE_DEFAULT,
+            inspector_width_px: None,
+            host_prefs: HostPreferences::default(),
+            auto_watch_folders: true,
+            auto_check_interval_hours: 0,
+            custom_collections: vec![
+                "Co-op".into(),
+                "Chiến thuật".into(),
+                "Việt hóa".into(),
+                "Game nặng".into(),
+            ],
+            last_auto_check_at: None,
+            last_scan_ms: None,
+            wishlist: Vec::new(),
+            hidden_feed_urls: Vec::new(),
+            minimize_to_tray: false,
+            table_prefs: TablePreferences::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanFolder {
+    pub id: String,
+    pub path: PathBuf,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum VersionSource {
+    Manual,
+    FolderName,
+    VersionFile,
+    UnityMeta,
+    ExecutableMeta,
+    Unknown,
+}
+
+impl VersionSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Sửa tay",
+            Self::FolderName => "Tên thư mục",
+            Self::VersionFile => "File cấu hình",
+            Self::UnityMeta => "Unity Metadata",
+            Self::ExecutableMeta => "File .exe (ước lượng)",
+            Self::Unknown => "Chưa rõ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Unchecked,
+    Checking,
+    UpToDate,
+    UpdateAvailable,
+    NeedsReview,
+    NotFound,
+    Error(String),
+}
+
+impl UpdateStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unchecked => "Chưa kiểm tra",
+            Self::Checking => "Đang kiểm tra...",
+            Self::UpToDate => "Mới nhất",
+            Self::UpdateAvailable => "Có bản mới",
+            Self::NeedsReview => "Cần đối chiếu",
+            Self::NotFound => "Không tìm thấy",
+            Self::Error(_) => "Lỗi kiểm tra",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadLink {
+    pub host: String,
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub is_torrent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteCandidate {
+    pub site_id: String,
+    pub site_name: String,
+    pub title: String,
+    pub page_url: String,
+    pub score: f32,
+    pub detected_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteInfo {
+    pub site_id: String,
+    pub site_name: String,
+    pub page_url: String,
+    pub post_title: String,
+    pub latest_version: Option<String>,
+    pub download_links: Vec<DownloadLink>,
+    pub checked_at: DateTime<Utc>,
+    #[serde(default)]
+    pub candidates: Vec<RemoteCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameEntry {
+    pub id: String,
+    /// Clean normalized name used for display & searching.
+    pub name: String,
+    /// Original folder name on disk.
+    pub folder_name: String,
+    /// Absolute path to the game directory.
+    pub path: PathBuf,
+    /// Root scan folder path this game came from.
+    pub scan_root: PathBuf,
+    /// Drive letter or root label (e.g. "D:", "E:").
+    pub drive: String,
+    /// Main executable path if detected.
+    pub executable: Option<PathBuf>,
+    /// Auto-detected local version.
+    pub detected_version: Option<String>,
+    /// Where the detected version came from.
+    pub version_source: VersionSource,
+    /// User-pinned local version override (takes precedence if set).
+    pub manual_version: Option<String>,
+    /// User-pinned display/search name override.
+    pub manual_name: Option<String>,
+    /// User-pinned or matched page URL for direct update checks.
+    pub pinned_url: Option<String>,
+    /// Preferred site_id for pinned_url.
+    pub pinned_site_id: Option<String>,
+    /// Latest checked remote data (version + download links).
+    pub remote: Option<RemoteInfo>,
+    /// Current update status.
+    pub status: UpdateStatus,
+    /// Last local scan timestamp.
+    pub scanned_at: DateTime<Utc>,
+    /// Total disk size of the game directory in bytes (populated in background).
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    /// Folder install/creation timestamp on disk.
+    #[serde(default)]
+    pub installed_at: Option<DateTime<Utc>>,
+    /// Cached PNG icon/logo extracted from .exe or local game folder.
+    #[serde(default)]
+    pub icon_path: Option<PathBuf>,
+    /// Detected or Steam Store resolved AppID.
+    #[serde(default)]
+    pub steam_appid: Option<u32>,
+    /// Cached vertical Steam poster cover image (`{id}_cover.jpg`).
+    #[serde(default)]
+    pub cover_path: Option<PathBuf>,
+    /// Cached wide Steam hero banner image (`{id}_banner.jpg`).
+    #[serde(default)]
+    pub banner_path: Option<PathBuf>,
+    /// User-marked favorite star.
+    #[serde(default)]
+    pub favorite: bool,
+    /// User play progress status.
+    #[serde(default)]
+    pub play_status: PlayStatus,
+    /// Personal notes (e.g. Việt hóa, mods, save location).
+    #[serde(default)]
+    pub notes: String,
+    /// Accumulated tracked playtime in seconds.
+    #[serde(default)]
+    pub playtime_seconds: u64,
+    /// Last timestamp the game was launched/played via GameVault.
+    #[serde(default)]
+    pub last_played_at: Option<DateTime<Utc>>,
+    /// Remote version string explicitly ignored by the user (won't alert UpdateAvailable for this version).
+    #[serde(default)]
+    pub ignored_version: Option<String>,
+    /// Whether this game participates in bulk update checks (defaults to true).
+    #[serde(default = "default_true")]
+    pub track_updates: bool,
+    /// Additional pinned source pages watched simultaneously for multi-source update checks.
+    #[serde(default)]
+    pub watched_sources: Vec<WatchedSource>,
+    /// Recorded timeline of updates applied / detected for this game.
+    #[serde(default)]
+    pub update_history: Vec<UpdateHistoryEntry>,
+    /// User-configured or auto-detected save game folder path.
+    #[serde(default)]
+    pub save_path: Option<PathBuf>,
+    /// User-defined tags / collections (e.g. "Việt hóa", "Co-op").
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+pub fn format_playtime(seconds: u64) -> String {
+    if seconds == 0 {
+        return "Chưa chơi".to_string();
+    }
+    if seconds < 60 {
+        return "< 1 phút".to_string();
+    }
+    let total_mins = seconds / 60;
+    if total_mins < 60 {
+        return format!("{total_mins} phút");
+    }
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    if mins == 0 {
+        format!("{hours}g")
+    } else {
+        format!("{hours}g {mins}p")
+    }
+}
+
+/// Pure helper to filter and sort games by favorites, optional play status, drive, search text, and sort settings.
+pub fn filter_and_sort_games<'a>(
+    games: &'a [GameEntry],
+    favorites_only: bool,
+    play_status_filter: Option<PlayStatus>,
+    drive_filter: Option<&str>,
+    search_query: &str,
+    sort_by: SortBy,
+    sort_dir: SortDirection,
+) -> Vec<&'a GameEntry> {
+    let q = search_query.trim().to_ascii_lowercase();
+    let mut items: Vec<&GameEntry> = games
+        .iter()
+        .filter(|g| {
+            if favorites_only && !g.favorite {
+                return false;
+            }
+            if let Some(ps) = play_status_filter {
+                if g.play_status != ps {
+                    return false;
+                }
+            }
+            if let Some(drive) = drive_filter {
+                if g.drive != drive {
+                    return false;
+                }
+            }
+            if !q.is_empty() {
+                let hay_name = g.display_name().to_ascii_lowercase();
+                let hay_folder = g.folder_name.to_ascii_lowercase();
+                let hay_path = g.path.to_string_lossy().to_ascii_lowercase();
+                let hay_notes = g.notes.to_ascii_lowercase();
+                if !hay_name.contains(&q)
+                    && !hay_folder.contains(&q)
+                    && !hay_path.contains(&q)
+                    && !hay_notes.contains(&q)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let desc = sort_dir == SortDirection::Desc;
+    items.sort_by(|a, b| {
+        let ord = match sort_by {
+            SortBy::Alphabet => a
+                .display_name()
+                .to_ascii_lowercase()
+                .cmp(&b.display_name().to_ascii_lowercase()),
+            SortBy::Size => a
+                .size_bytes
+                .unwrap_or(0)
+                .cmp(&b.size_bytes.unwrap_or(0))
+                .then_with(|| {
+                    a.display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name().to_ascii_lowercase())
+                }),
+            SortBy::InstallDate => a
+                .installed_at
+                .map(|d| d.timestamp())
+                .unwrap_or(0)
+                .cmp(&b.installed_at.map(|d| d.timestamp()).unwrap_or(0))
+                .then_with(|| {
+                    a.display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name().to_ascii_lowercase())
+                }),
+            SortBy::Playtime => a
+                .playtime_seconds
+                .cmp(&b.playtime_seconds)
+                .then_with(|| {
+                    a.display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name().to_ascii_lowercase())
+                }),
+        };
+        if desc { ord.reverse() } else { ord }
+    });
+
+    items
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+    let b = bytes as f64;
+    if b >= TB {
+        format!("{:.2} TB", b / TB)
+    } else if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+impl GameEntry {
+    pub fn display_name(&self) -> &str {
+        self.manual_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
+
+    pub fn effective_version(&self) -> Option<&str> {
+        self.manual_version
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(self.detected_version.as_deref())
+    }
+
+    pub fn effective_version_source(&self) -> VersionSource {
+        if self
+            .manual_version
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            VersionSource::Manual
+        } else {
+            self.version_source
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SiteMode {
+    /// WordPress REST API: `{base_url}/wp-json/wp/v2/posts?search={query}`
+    WordPressJson,
+    /// Generic HTML scraping via search URL template & CSS selectors
+    HtmlScrape,
+    /// Standard RSS / Atom XML feed (`{base_url}/feed/?s={query}` or direct feed URL)
+    RssFeed,
+}
+
+impl SiteMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WordPressJson => "WordPress API",
+            Self::HtmlScrape => "HTML Selector",
+            Self::RssFeed => "RSS / Atom Feed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteSource {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub mode: SiteMode,
+    /// Used in HtmlScrape mode, e.g. `https://example.com/?s={query}`
+    pub search_url_template: String,
+    /// CSS selector for search result links (optional, has smart default)
+    #[serde(default)]
+    pub result_selector: String,
+    /// CSS selector for version container on detail page (optional)
+    #[serde(default)]
+    pub version_selector: String,
+    /// Optional regex with capture group 1 for version extraction
+    #[serde(default)]
+    pub version_regex: String,
+    /// CSS selector for download links container (optional)
+    #[serde(default)]
+    pub download_selector: String,
+    /// Comma-separated extra allowed host domains (optional; built-in hosts always recognized)
+    #[serde(default)]
+    pub extra_hosts: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SiteTestResult {
+    pub site_name: String,
+    pub query: String,
+    pub candidates: Vec<RemoteCandidate>,
+    pub sample_version: Option<String>,
+    pub sample_links: Vec<DownloadLink>,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_game(
+        id: &str,
+        name: &str,
+        favorite: bool,
+        play_status: PlayStatus,
+        playtime_seconds: u64,
+    ) -> GameEntry {
+        GameEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            folder_name: name.to_string(),
+            path: PathBuf::from(format!("D:\\Games\\{name}")),
+            scan_root: PathBuf::from("D:\\Games"),
+            drive: "D:".to_string(),
+            executable: None,
+            detected_version: Some("v1.0".to_string()),
+            version_source: VersionSource::FolderName,
+            manual_version: None,
+            manual_name: None,
+            pinned_url: None,
+            pinned_site_id: None,
+            remote: None,
+            status: UpdateStatus::Unchecked,
+            scanned_at: Utc::now(),
+            size_bytes: Some(1024),
+            installed_at: None,
+            icon_path: None,
+            steam_appid: None,
+            cover_path: None,
+            banner_path: None,
+            favorite,
+            play_status,
+            notes: String::new(),
+            playtime_seconds,
+            last_played_at: None,
+            ignored_version: None,
+            track_updates: true,
+            watched_sources: Vec::new(),
+            update_history: Vec::new(),
+            save_path: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn formats_playtime_cleanly() {
+        assert_eq!(format_playtime(0), "Chưa chơi");
+        assert_eq!(format_playtime(1), "< 1 phút");
+        assert_eq!(format_playtime(59), "< 1 phút");
+        assert_eq!(format_playtime(60), "1 phút");
+        assert_eq!(format_playtime(45 * 60), "45 phút");
+        assert_eq!(format_playtime(3600), "1g");
+        assert_eq!(format_playtime(12 * 3600 + 35 * 60), "12g 35p");
+    }
+
+    #[test]
+    fn filters_favorites_play_status_and_sorts_by_playtime() {
+        let games = vec![
+            sample_game("1", "Alpha", true, PlayStatus::Playing, 1200),
+            sample_game("2", "Beta", false, PlayStatus::Completed, 7200),
+            sample_game("3", "Gamma", true, PlayStatus::Backlog, 5400),
+            sample_game("4", "Delta", false, PlayStatus::Paused, 300),
+        ];
+
+        // Favorites filter + playtime descending
+        let favs = filter_and_sort_games(
+            &games,
+            true,
+            None,
+            None,
+            "",
+            SortBy::Playtime,
+            SortDirection::Desc,
+        );
+        assert_eq!(favs.len(), 2);
+        assert_eq!(favs[0].name, "Gamma");
+        assert_eq!(favs[1].name, "Alpha");
+
+        // PlayStatus filter
+        let playing = filter_and_sort_games(
+            &games,
+            false,
+            Some(PlayStatus::Playing),
+            None,
+            "",
+            SortBy::Alphabet,
+            SortDirection::Asc,
+        );
+        assert_eq!(playing.len(), 1);
+        assert_eq!(playing[0].name, "Alpha");
+
+        // All sorted by playtime descending
+        let by_time = filter_and_sort_games(
+            &games,
+            false,
+            None,
+            None,
+            "",
+            SortBy::Playtime,
+            SortDirection::Desc,
+        );
+        let names: Vec<&str> = by_time.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, vec!["Beta", "Gamma", "Alpha", "Delta"]);
+    }
+
+    #[test]
+    fn deserializes_legacy_library_json_with_defaults() {
+        let legacy_json = r#"{
+            "scan_folders": [],
+            "sites": [],
+            "games": [{
+                "id": "game_1",
+                "name": "Hades II",
+                "folder_name": "Hades II",
+                "path": "D:\\Games\\Hades II",
+                "scan_root": "D:\\Games",
+                "drive": "D:",
+                "executable": null,
+                "detected_version": "v0.9",
+                "version_source": "FolderName",
+                "manual_version": null,
+                "manual_name": null,
+                "pinned_url": null,
+                "pinned_site_id": null,
+                "remote": null,
+                "status": "Unchecked",
+                "scanned_at": "2026-01-01T00:00:00Z"
+            }],
+            "dark_mode": true
+        }"#;
+        let parsed: AppData = serde_json::from_str(legacy_json).expect("legacy json must parse");
+        assert_eq!(parsed.view_mode, ViewMode::List);
+        assert_eq!(parsed.games.len(), 1);
+        let g = &parsed.games[0];
+        assert_eq!(g.steam_appid, None);
+        assert_eq!(g.cover_path, None);
+        assert_eq!(g.banner_path, None);
+        assert!(!g.favorite);
+        assert_eq!(g.play_status, PlayStatus::None);
+        assert!(g.notes.is_empty());
+        assert_eq!(g.playtime_seconds, 0);
+        assert_eq!(g.last_played_at, None);
+        assert_eq!(parsed.table_prefs, TablePreferences::default());
+    }
+
+    #[test]
+    fn table_preferences_toggle_order_clamp_and_roundtrip() {
+        let mut prefs = TablePreferences::default();
+        assert_eq!(prefs.ordered_visible(true), TableColumn::STANDARD.to_vec());
+
+        // Required Name column cannot be toggled off
+        prefs.toggle_column(TableColumn::Name);
+        assert!(prefs.is_visible(TableColumn::Name));
+
+        // Toggling FolderPath on inserts it in canonical order
+        prefs.toggle_column(TableColumn::FolderPath);
+        assert!(prefs.is_visible(TableColumn::FolderPath));
+        let vis = prefs.ordered_visible(true);
+        let fp_idx = vis.iter().position(|c| *c == TableColumn::FolderPath).unwrap();
+        let act_idx = vis.iter().position(|c| *c == TableColumn::Actions).unwrap();
+        assert!(fp_idx < act_idx);
+
+        // Width clamping & reset
+        prefs.set_width(TableColumn::Name, 20.0);
+        assert_eq!(prefs.width_of(TableColumn::Name), TableColumn::Name.min_width());
+        prefs.set_width(TableColumn::Name, 2000.0);
+        assert_eq!(prefs.width_of(TableColumn::Name), TableColumn::Name.max_width());
+        prefs.set_width(TableColumn::LocalVersion, 185.4);
+        assert_eq!(prefs.width_of(TableColumn::LocalVersion), 185.0);
+
+        let json = serde_json::to_string(&prefs).unwrap();
+        let decoded: TablePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, prefs);
+
+        prefs.reset_widths();
+        assert_eq!(
+            prefs.width_of(TableColumn::LocalVersion),
+            TableColumn::LocalVersion.default_width()
+        );
+    }
+}

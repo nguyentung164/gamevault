@@ -1,0 +1,411 @@
+use crate::version::{clean_game_name, title_similarity};
+use anyhow::{Context as _, Result, anyhow};
+use chrono::Utc;
+use reqwest::Client;
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MIN_STEAM_MATCH_SCORE: f32 = 0.75;
+const MIN_VALID_IMAGE_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Default)]
+pub struct SteamArtworkResult {
+    pub steam_appid: Option<u32>,
+    pub cover_path: Option<PathBuf>,
+    pub banner_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamSearchCandidate {
+    pub appid: u32,
+    pub name: String,
+    pub tiny_image: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StoreSearchResponse {
+    #[serde(default)]
+    items: Vec<StoreSearchItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StoreSearchItem {
+    id: u32,
+    name: String,
+    #[serde(default)]
+    tiny_image: Option<String>,
+}
+
+pub fn covers_cache_dir() -> PathBuf {
+    let base = dirs::data_local_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("GameVault").join("covers")
+}
+
+pub fn cached_cover_path(game_id: &str) -> Option<PathBuf> {
+    let p = covers_cache_dir().join(format!("{game_id}_cover.jpg"));
+    if is_valid_cached_file(&p) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+pub fn cached_banner_path(game_id: &str) -> Option<PathBuf> {
+    let p = covers_cache_dir().join(format!("{game_id}_banner.jpg"));
+    if is_valid_cached_file(&p) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn is_valid_cached_file(path: &Path) -> bool {
+    path.is_file()
+        && fs::metadata(path).is_ok_and(|m| m.len() >= MIN_VALID_IMAGE_BYTES as u64)
+}
+
+/// Select the best-matching Steam AppID from store search candidates using `title_similarity`.
+/// Requires high match (`>= 0.75`) so wrong games are never assigned.
+fn pick_best_steam_match(query: &str, items: &[StoreSearchItem]) -> Option<u32> {
+    let mut best: Option<(u32, f32)> = None;
+    for item in items {
+        if item.id == 0 {
+            continue;
+        }
+        let score = title_similarity(query, &item.name);
+        if score >= MIN_STEAM_MATCH_SCORE {
+            if best.is_none_or(|(_, best_score)| score > best_score) {
+                best = Some((item.id, score));
+            }
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// Query Steam Store public search API to resolve the best matching AppID for a game name.
+pub async fn resolve_steam_appid(client: &Client, game_name: &str) -> Option<u32> {
+    let clean = clean_game_name(game_name);
+    let term = clean.trim();
+    if term.len() < 2 {
+        return None;
+    }
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+        urlencoding::encode(term)
+    );
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let payload: StoreSearchResponse = resp.json().await.ok()?;
+    pick_best_steam_match(term, &payload.items)
+}
+
+/// Fetch & cache vertical cover (`{id}_cover.jpg`) and hero banner (`{id}_banner.jpg`) for a game.
+/// Skips already-cached files on disk.
+pub async fn fetch_and_cache_artwork(
+    client: &Client,
+    game_id: &str,
+    game_name: &str,
+    existing_appid: Option<u32>,
+    existing_cover: Option<&Path>,
+    existing_banner: Option<&Path>,
+) -> SteamArtworkResult {
+    let mut cover_path = existing_cover
+        .filter(|p| is_valid_cached_file(p))
+        .map(Path::to_path_buf)
+        .or_else(|| cached_cover_path(game_id));
+    let mut banner_path = existing_banner
+        .filter(|p| is_valid_cached_file(p))
+        .map(Path::to_path_buf)
+        .or_else(|| cached_banner_path(game_id));
+
+    // If both images are already cached on disk and appid is known, skip all network calls!
+    if cover_path.is_some() && banner_path.is_some() && existing_appid.is_some() {
+        return SteamArtworkResult {
+            steam_appid: existing_appid,
+            cover_path,
+            banner_path,
+        };
+    }
+
+    let appid = match existing_appid {
+        Some(id) if id > 0 => Some(id),
+        _ => resolve_steam_appid(client, game_name).await,
+    };
+
+    let Some(appid) = appid else {
+        return SteamArtworkResult {
+            steam_appid: None,
+            cover_path,
+            banner_path,
+        };
+    };
+
+    let cache_dir = covers_cache_dir();
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let header_url = format!(
+        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+    );
+
+    if cover_path.is_none() {
+        let cover_url = format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"
+        );
+        let bytes = match download_valid_image(client, &cover_url).await {
+            Some(b) => Some(b),
+            None => download_valid_image(client, &header_url).await,
+        };
+        if let Some(data) = bytes {
+            let target = cache_dir.join(format!("{game_id}_cover.jpg"));
+            if fs::write(&target, &data).is_ok() {
+                cover_path = Some(target);
+            }
+        }
+    }
+
+    if banner_path.is_none() {
+        let hero_url = format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+        );
+        let bytes = match download_valid_image(client, &hero_url).await {
+            Some(b) => Some(b),
+            None => download_valid_image(client, &header_url).await,
+        };
+        if let Some(data) = bytes {
+            let target = cache_dir.join(format!("{game_id}_banner.jpg"));
+            if fs::write(&target, &data).is_ok() {
+                banner_path = Some(target);
+            }
+        }
+    }
+
+    SteamArtworkResult {
+        steam_appid: Some(appid),
+        cover_path,
+        banner_path,
+    }
+}
+
+/// Interactive Steam Store search returning top matching games so the user can manually fix
+/// misidentified artwork/AppID directly inside the Inspector.
+pub async fn search_steam_candidates(
+    client: &Client,
+    query: &str,
+) -> Result<Vec<SteamSearchCandidate>> {
+    let trimmed = query.trim();
+    if trimmed.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+        urlencoding::encode(trimmed)
+    );
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .context("Không kết nối được Steam Store Search")?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Steam Store trả lỗi HTTP {}", resp.status().as_u16()));
+    }
+    let payload: StoreSearchResponse = resp
+        .json()
+        .await
+        .context("Dữ liệu Steam Store không hợp lệ")?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in payload.items {
+        if item.id == 0 || !seen.insert(item.id) {
+            continue;
+        }
+        out.push(SteamSearchCandidate {
+            appid: item.id,
+            name: item.name,
+            tiny_image: item.tiny_image,
+        });
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Force-download fresh Steam cover + banner for a user-picked `appid` using cache-busted filenames
+/// so GPUI's GPU image texture cache immediately displays the new artwork without stale frames.
+pub async fn force_cache_artwork_for_appid(
+    client: &Client,
+    game_id: &str,
+    appid: u32,
+    old_cover: Option<&Path>,
+    old_banner: Option<&Path>,
+) -> SteamArtworkResult {
+    let cache_dir = covers_cache_dir();
+    let _ = fs::create_dir_all(&cache_dir);
+    let rev = Utc::now().timestamp_millis();
+
+    let header_url = format!(
+        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+    );
+    let cover_url = format!(
+        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"
+    );
+    let hero_url = format!(
+        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_hero.jpg"
+    );
+
+    let header_bytes = download_valid_image(client, &header_url).await;
+    let cover_bytes = match download_valid_image(client, &cover_url).await {
+        Some(b) => Some(b),
+        None => header_bytes.clone(),
+    };
+    let banner_bytes = match download_valid_image(client, &hero_url).await {
+        Some(b) => Some(b),
+        None => header_bytes,
+    };
+
+    let mut cover_path = None;
+    if let Some(data) = cover_bytes {
+        let target = cache_dir.join(format!("{game_id}_cover_{rev}.jpg"));
+        if fs::write(&target, &data).is_ok() {
+            remove_if_inside_cache_dir(old_cover, &cache_dir);
+            cover_path = Some(target);
+        }
+    }
+
+    let mut banner_path = None;
+    if let Some(data) = banner_bytes {
+        let target = cache_dir.join(format!("{game_id}_banner_{rev}.jpg"));
+        if fs::write(&target, &data).is_ok() {
+            remove_if_inside_cache_dir(old_banner, &cache_dir);
+            banner_path = Some(target);
+        }
+    }
+
+    SteamArtworkResult {
+        steam_appid: Some(appid),
+        cover_path,
+        banner_path,
+    }
+}
+
+/// Import a user-chosen local image file (PNG/JPG/WebP) as custom cover or banner into cache.
+pub fn import_local_artwork(
+    game_id: &str,
+    source_path: &Path,
+    is_banner: bool,
+    old_path: Option<&Path>,
+) -> Result<PathBuf> {
+    let bytes = fs::read(source_path).context("Không đọc được file ảnh đã chọn")?;
+    if bytes.len() < MIN_VALID_IMAGE_BYTES || !looks_like_image_magic(&bytes) {
+        return Err(anyhow!(
+            "File không phải định dạng ảnh JPG / PNG / WebP hợp lệ"
+        ));
+    }
+
+    let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(b"RIFF") {
+        "webp"
+    } else {
+        "jpg"
+    };
+
+    let cache_dir = covers_cache_dir();
+    fs::create_dir_all(&cache_dir).context("Không tạo được thư mục cache ảnh")?;
+    let rev = Utc::now().timestamp_millis();
+    let kind = if is_banner { "banner" } else { "cover" };
+    let target = cache_dir.join(format!("{game_id}_{kind}_{rev}.{ext}"));
+    fs::write(&target, &bytes).context("Không lưu được ảnh vào bộ nhớ đệm")?;
+    remove_if_inside_cache_dir(old_path, &cache_dir);
+    Ok(target)
+}
+
+fn remove_if_inside_cache_dir(old_path: Option<&Path>, cache_dir: &Path) {
+    if let Some(p) = old_path {
+        if p.starts_with(cache_dir) && p.is_file() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+async fn download_valid_image(client: &Client, url: &str) -> Option<Vec<u8>> {
+    let resp = client
+        .get(url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let content_type_ok = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("image/"));
+    if !content_type_ok {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.len() < MIN_VALID_IMAGE_BYTES {
+        return None;
+    }
+    if !looks_like_image_magic(&bytes) {
+        return None;
+    }
+    Some(bytes.to_vec())
+}
+
+fn looks_like_image_magic(bytes: &[u8]) -> bool {
+    // JPEG (FF D8 FF), PNG (89 50 4E 47), WebP (RIFF....WEBP)
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_only_high_confidence_steam_store_match() {
+        let items = vec![
+            StoreSearchItem {
+                id: 1145360,
+                name: "Hades".to_string(),
+                tiny_image: None,
+            },
+            StoreSearchItem {
+                id: 1145350,
+                name: "Hades II".to_string(),
+                tiny_image: None,
+            },
+        ];
+        assert_eq!(pick_best_steam_match("Hades II", &items), Some(1145350));
+        assert_eq!(pick_best_steam_match("Totally Unrelated Game", &items), None);
+    }
+
+    #[test]
+    fn rejects_wrong_sequel_below_threshold() {
+        let items = vec![StoreSearchItem {
+            id: 1145350,
+            name: "Hades II".to_string(),
+            tiny_image: None,
+        }];
+        // "Hades" vs "Hades II" gets penalized by sequel mismatch (< 0.75)
+        assert_eq!(pick_best_steam_match("Hades", &items), None);
+    }
+}
