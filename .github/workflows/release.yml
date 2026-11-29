@@ -18,7 +18,9 @@ jobs:
   build-windows:
     name: Build & Publish Windows x64
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
       - name: Checkout repository
@@ -34,12 +36,14 @@ jobs:
 
       - name: Resolve & sync version from tag
         id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $tag = ""
           if ($env:GITHUB_REF_TYPE -eq "tag") {
             $tag = $env:GITHUB_REF_NAME
-          } elseif ("${{ inputs.tag }}".Trim() -ne "") {
-            $tag = "${{ inputs.tag }}".Trim()
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
           }
 
           if ($tag -ne "") {
