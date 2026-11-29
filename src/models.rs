@@ -605,6 +605,10 @@ pub struct AppData {
     pub hidden_feed_urls: Vec<String>,
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_app_updates: bool,
+    #[serde(default)]
+    pub skipped_app_version: Option<String>,
     #[serde(default)]
     pub table_prefs: TablePreferences,
 }
@@ -647,6 +651,8 @@ impl Default for AppData {
             wishlist: Vec::new(),
             hidden_feed_urls: Vec::new(),
             minimize_to_tray: false,
+            auto_check_app_updates: true,
+            skipped_app_version: None,
             table_prefs: TablePreferences::default(),
         }
     }

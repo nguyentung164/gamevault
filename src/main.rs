@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod analytics;
+mod app_updater;
 mod automation;
 mod cleaner;
 mod disk;
@@ -35,6 +36,9 @@ use gpui_kit::{
 use std::sync::Arc;
 
 fn main() {
+    // Clean up any leftover `.exe.old` / `.exe.new` / cached files from a previous self-update.
+    app_updater::cleanup_stale_files();
+
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()

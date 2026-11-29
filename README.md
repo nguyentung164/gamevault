@@ -35,3 +35,13 @@ Optional flags:
 ```powershell
 cargo test
 ```
+
+### Publish a New Release (In-App Auto-Update)
+GameVault automatically checks [GitHub Releases](https://github.com/nguyentung164/gamevault/releases) for newer versions and lets users download, verify SHA-256, replace `GameVault.exe`, and relaunch in one click.
+
+To publish a new release via GitHub Actions (`.github/workflows/release.yml`):
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+The workflow automatically syncs `Cargo.toml` version to the tag, runs `cargo test`, builds the optimized Windows binary, generates `GameVault.exe.sha256` & `GameVault-windows-x64.zip`, and creates the GitHub Release with auto-generated release notes.

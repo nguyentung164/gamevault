@@ -1998,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "gamevault"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2016,6 +2016,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "url",
  "urlencoding",

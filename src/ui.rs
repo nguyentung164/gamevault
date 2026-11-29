@@ -1,4 +1,5 @@
 use crate::analytics;
+use crate::app_updater::AppReleaseInfo;
 use crate::automation::{self, FolderWatcher};
 use crate::cleaner::{CleanerReport, JunkKind};
 use crate::disk::{self, DriveDiskInfo};
@@ -186,6 +187,33 @@ impl StatusFilter {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum AppUpdateUiState {
+    Idle,
+    Checking,
+    UpToDate {
+        checked_at: DateTime<Utc>,
+        latest_tag: Option<String>,
+    },
+    NoReleasesYet {
+        checked_at: DateTime<Utc>,
+    },
+    Available(AppReleaseInfo),
+    Downloading {
+        release: AppReleaseInfo,
+        downloaded: u64,
+        total: Option<u64>,
+        stage_label: String,
+    },
+    Installing {
+        release: AppReleaseInfo,
+    },
+    Error {
+        message: String,
+        release: Option<AppReleaseInfo>,
+    },
+}
+
 pub struct DriveGroup {
     pub drive: String,
     pub games: Vec<GameEntry>,
@@ -254,6 +282,11 @@ pub struct GameVaultApp {
     // Windows System Tray controller (A4)
     pub tray_controller: Option<TrayController>,
     pub force_quit: bool,
+
+    // In-app self-updater state (GitHub Releases)
+    pub app_update_state: AppUpdateUiState,
+    pub app_update_modal_open: bool,
+    pub app_update_notes_scroll: ScrollHandle,
 
     // Dedicated Vietnamese Localization (Việt hóa) Finder & Library Scanner state
     pub viethoa_sub_tab: VietHoaSubTab,
@@ -556,6 +589,9 @@ impl GameVaultApp {
             is_applying_steam_art: false,
             tray_controller: None,
             force_quit: false,
+            app_update_state: AppUpdateUiState::Idle,
+            app_update_modal_open: false,
+            app_update_notes_scroll: ScrollHandle::new(),
             viethoa_sub_tab: VietHoaSubTab::Search,
             viethoa_search_input,
             viethoa_search_report: None,
@@ -665,6 +701,11 @@ impl GameVaultApp {
         // Start optional background folder watcher & periodic auto-check scheduler
         app.restart_folder_watcher(window, cx);
         app.start_periodic_auto_check_loop(window, cx);
+
+        // Silently check GitHub Releases for a newer version of GameVault on startup
+        if app.data.auto_check_app_updates {
+            app.schedule_startup_app_update_check(window, cx);
+        }
 
         // Automatically enrich any games missing logo / folder size / install date / Steam artwork right on startup!
         if app.has_games_needing_enrichment() {
@@ -2194,6 +2235,7 @@ impl Render for GameVaultApp {
                 if this.command_palette_open
                     || this.quick_version_game_id.is_some()
                     || this.steam_picker_game_id.is_some()
+                    || this.app_update_modal_open
                 {
                     this.close_overlays(window, cx);
                 } else {
@@ -2210,6 +2252,7 @@ impl Render for GameVaultApp {
                 if window.has_focused_input(cx)
                     || this.command_palette_open
                     || this.steam_picker_game_id.is_some()
+                    || this.app_update_modal_open
                 {
                     cx.propagate();
                     return;
@@ -2220,6 +2263,7 @@ impl Render for GameVaultApp {
                 if window.has_focused_input(cx)
                     || this.command_palette_open
                     || this.steam_picker_game_id.is_some()
+                    || this.app_update_modal_open
                 {
                     cx.propagate();
                     return;
@@ -2230,6 +2274,7 @@ impl Render for GameVaultApp {
                 if window.has_focused_input(cx)
                     || this.command_palette_open
                     || this.steam_picker_game_id.is_some()
+                    || this.app_update_modal_open
                 {
                     cx.propagate();
                     return;
@@ -2332,6 +2377,9 @@ impl Render for GameVaultApp {
                 el.child(modal)
             })
             .when_some(self.render_steam_picker_modal(window, cx), |el, modal| {
+                el.child(modal)
+            })
+            .when_some(self.render_app_update_modal(window, cx), |el, modal| {
                 el.child(modal)
             })
     }

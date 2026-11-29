@@ -4,7 +4,7 @@ use crate::models::{
     format_bytes, format_playtime,
 };
 use crate::themes;
-use crate::ui::{ActiveTab, DriveGroup, GameVaultApp, StatusFilter};
+use crate::ui::{ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, StatusFilter};
 use chrono::Local;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -67,6 +67,25 @@ impl GameVaultApp {
             "Đang check...".to_string()
         } else {
             "Check mới".to_string()
+        };
+
+        let app_update_pill: Option<(String, bool)> = match &self.app_update_state {
+            AppUpdateUiState::Available(rel) if !self.is_app_version_skipped(&rel.version) => {
+                Some((format!("Bản mới {}", rel.tag_name), false))
+            }
+            AppUpdateUiState::Downloading {
+                downloaded, total, ..
+            } => {
+                let lbl = if let Some(t) = total.filter(|&t| t > 0) {
+                    let pct = ((*downloaded as f64 / t as f64) * 100.0).round() as u32;
+                    format!("Đang tải {pct}%")
+                } else {
+                    "Đang tải...".to_string()
+                };
+                Some((lbl, true))
+            }
+            AppUpdateUiState::Installing { .. } => Some(("Đang cập nhật...".to_string(), true)),
+            _ => None,
         };
 
         let win_ctrl = |id: &'static str,
@@ -185,7 +204,43 @@ impl GameVaultApp {
                                         cx.theme().muted_foreground.opacity(0.45)
                                     }),
                             ),
-                    ),
+                    )
+                    .when_some(app_update_pill, |el, (label, is_busy)| {
+                        el.child(
+                            div()
+                                .id("tb-app-update-pill")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .h(px(24.))
+                                .px_2()
+                                .rounded_full()
+                                .bg(cx.theme().success.opacity(0.18))
+                                .border_1()
+                                .border_color(cx.theme().success.opacity(0.45))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().success)
+                                .cursor_pointer()
+                                .hover(|s| {
+                                    s.bg(cx.theme().success)
+                                        .text_color(cx.theme().primary_foreground)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_app_update_modal(window, cx);
+                                }))
+                                .child(if is_busy {
+                                    Spinner::new()
+                                        .xsmall()
+                                        .color(cx.theme().success)
+                                        .into_any_element()
+                                } else {
+                                    Icon::new(IconName::ArrowDown).xsmall().into_any_element()
+                                })
+                                .child(label),
+                        )
+                    }),
             )
             .child(
                 // Dedicated empty drag handle in the center (native Windows Aero Snap & double-click max)

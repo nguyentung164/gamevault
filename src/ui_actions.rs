@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use crate::analytics;
+use crate::app_updater::{self, AppReleaseInfo, AppUpdateCheckOutcome, DownloadStage};
 use crate::automation;
 use crate::cleaner::{self, JunkItem, JunkKind};
 use crate::link_tools::{self, LinkHealth};
@@ -11,7 +12,7 @@ use crate::save_manager;
 use crate::scraper_engine;
 use crate::steam_news;
 use crate::themes;
-use crate::ui::{ActiveTab, GameVaultApp, InspectorTab};
+use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp, InspectorTab};
 use chrono::Utc;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{Context, Window};
@@ -97,6 +98,9 @@ impl GameVaultApp {
         self.command_palette_open = false;
         self.quick_version_game_id = None;
         self.steam_picker_game_id = None;
+        if !matches!(self.app_update_state, AppUpdateUiState::Installing { .. }) {
+            self.app_update_modal_open = false;
+        }
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -2248,5 +2252,318 @@ impl GameVaultApp {
         }
         self.persist();
         cx.notify();
+    }
+
+    // ── In-App Self-Updater (GitHub Releases) ────────────────────────────────
+
+    pub fn is_app_version_skipped(&self, version: &str) -> bool {
+        self.data
+            .skipped_app_version
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(version))
+    }
+
+    pub fn schedule_startup_app_update_check(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            // Wait briefly so initial UI paint & library load stay completely instant
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.data.auto_check_app_updates
+                    && matches!(app.app_update_state, AppUpdateUiState::Idle)
+                {
+                    app.check_app_update(false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_auto_check_app_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.auto_check_app_updates = enabled;
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn open_app_update_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.app_update_modal_open = true;
+        cx.notify();
+    }
+
+    pub fn skip_app_update_version(
+        &mut self,
+        version: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.data.skipped_app_version = Some(version.clone());
+        self.app_update_modal_open = false;
+        self.persist();
+        window.push_notification(
+            Notification::info(format!(
+                "Đã bỏ qua thông báo bản v{version}. Bạn vẫn có thể kiểm tra lại trong Cài đặt."
+            )),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn check_app_update(
+        &mut self,
+        user_initiated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.app_update_state,
+            AppUpdateUiState::Checking
+                | AppUpdateUiState::Downloading { .. }
+                | AppUpdateUiState::Installing { .. }
+        ) {
+            if user_initiated
+                && matches!(
+                    self.app_update_state,
+                    AppUpdateUiState::Downloading { .. } | AppUpdateUiState::Installing { .. }
+                )
+            {
+                self.app_update_modal_open = true;
+                cx.notify();
+            }
+            return;
+        }
+
+        self.app_update_state = AppUpdateUiState::Checking;
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rt.block_on(app_updater::check_latest_release(&client)) })
+                .await;
+
+            let _ = this.update_in(cx, |app, window, cx| match result {
+                Ok(AppUpdateCheckOutcome::UpdateAvailable(info)) => {
+                    let is_skipped = app.is_app_version_skipped(&info.version);
+                    if user_initiated {
+                        app.data.skipped_app_version = None;
+                        app.persist();
+                        app.app_update_modal_open = true;
+                    } else if !is_skipped {
+                        window.push_notification(
+                            Notification::info(format!(
+                                "GameVault {} đã sẵn sàng! Bấm nút cập nhật ở thanh tiêu đề để nâng cấp.",
+                                info.tag_name
+                            )),
+                            cx,
+                        );
+                    }
+                    app.app_update_state = AppUpdateUiState::Available(info);
+                    cx.notify();
+                }
+                Ok(AppUpdateCheckOutcome::UpToDate { latest_tag }) => {
+                    app.app_update_state = AppUpdateUiState::UpToDate {
+                        checked_at: Utc::now(),
+                        latest_tag,
+                    };
+                    if user_initiated {
+                        window.push_notification(
+                            Notification::success(format!(
+                                "GameVault v{} đang là phiên bản mới nhất!",
+                                app_updater::CURRENT_VERSION
+                            )),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }
+                Ok(AppUpdateCheckOutcome::NoReleasesYet) => {
+                    app.app_update_state = AppUpdateUiState::NoReleasesYet {
+                        checked_at: Utc::now(),
+                    };
+                    if user_initiated {
+                        window.push_notification(
+                            Notification::info("Chưa có bản phát hành nào trên GitHub Releases."),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    app.app_update_state = AppUpdateUiState::Error {
+                        message: msg.clone(),
+                        release: None,
+                    };
+                    if user_initiated {
+                        window.push_notification(
+                            Notification::error(format!("Không thể kiểm tra cập nhật: {msg}")),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_app_update_install(
+        &mut self,
+        release: AppReleaseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.app_update_state,
+            AppUpdateUiState::Downloading { .. } | AppUpdateUiState::Installing { .. }
+        ) {
+            return;
+        }
+
+        self.app_update_modal_open = true;
+        self.app_update_state = AppUpdateUiState::Downloading {
+            release: release.clone(),
+            downloaded: 0,
+            total: (release.asset_size > 0).then_some(release.asset_size),
+            stage_label: "Đang kết nối GitHub Releases...".to_string(),
+        };
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+        let release_dl = release.clone();
+
+        let (tx, rx) =
+            std::sync::mpsc::channel::<Result<DownloadStage, anyhow::Result<PathBuf>>>();
+        let rx = Arc::new(Mutex::new(rx));
+
+        cx.background_executor()
+            .spawn(async move {
+                let tx_prog = tx.clone();
+                let outcome = rt.block_on(app_updater::download_and_verify_update(
+                    &client,
+                    &release_dl,
+                    move |stage| {
+                        let _ = tx_prog.send(Ok(stage));
+                    },
+                ));
+                let _ = tx.send(Err(outcome));
+            })
+            .detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let rx_clone = rx.clone();
+                let item = cx
+                    .background_executor()
+                    .spawn(async move { rx_clone.lock().ok()?.recv().ok() })
+                    .await;
+                let Some(msg) = item else {
+                    break;
+                };
+                match msg {
+                    Ok(stage) => {
+                        let rel_for_ui = release.clone();
+                        let _ = this.update(cx, |app, cx| {
+                            match stage {
+                                DownloadStage::Downloading { downloaded, total } => {
+                                    app.app_update_state = AppUpdateUiState::Downloading {
+                                        release: rel_for_ui,
+                                        downloaded,
+                                        total,
+                                        stage_label: "Đang tải GameVault.exe...".to_string(),
+                                    };
+                                }
+                                DownloadStage::Verifying => {
+                                    let prev_total = match &app.app_update_state {
+                                        AppUpdateUiState::Downloading { total, downloaded, .. } => {
+                                            (*downloaded, *total)
+                                        }
+                                        _ => (rel_for_ui.asset_size, Some(rel_for_ui.asset_size)),
+                                    };
+                                    app.app_update_state = AppUpdateUiState::Downloading {
+                                        release: rel_for_ui,
+                                        downloaded: prev_total.0,
+                                        total: prev_total.1,
+                                        stage_label: "Đang xác thực SHA-256 & chữ ký PE...".to_string(),
+                                    };
+                                }
+                                DownloadStage::Extracting => {
+                                    app.app_update_state = AppUpdateUiState::Downloading {
+                                        release: rel_for_ui,
+                                        downloaded: 0,
+                                        total: None,
+                                        stage_label: "Đang giải nén GameVault.exe...".to_string(),
+                                    };
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                    Err(outcome) => {
+                        let rel_done = release.clone();
+                        let _ = this.update_in(cx, |app, window, cx| match outcome {
+                            Ok(staged_exe_path) => {
+                                app.app_update_state = AppUpdateUiState::Installing {
+                                    release: rel_done.clone(),
+                                };
+                                app.data.skipped_app_version = None;
+                                app.persist();
+                                // Drop tray icon cleanly before replacing & spawning updated exe
+                                app.force_quit = true;
+                                app.tray_controller = None;
+                                cx.notify();
+
+                                match app_updater::apply_update_and_relaunch(&staged_exe_path) {
+                                    Ok(()) => {
+                                        cx.quit();
+                                    }
+                                    Err(err) => {
+                                        app.force_quit = false;
+                                        app.init_system_tray(window, cx);
+                                        let msg = err.to_string();
+                                        app.app_update_state = AppUpdateUiState::Error {
+                                            message: msg.clone(),
+                                            release: Some(rel_done),
+                                        };
+                                        window.push_notification(
+                                            Notification::error(format!(
+                                                "Cài đặt cập nhật thất bại: {msg}"
+                                            )),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let msg = err.to_string();
+                                app.app_update_state = AppUpdateUiState::Error {
+                                    message: msg.clone(),
+                                    release: Some(rel_done),
+                                };
+                                window.push_notification(
+                                    Notification::error(format!(
+                                        "Tải bản cập nhật thất bại: {msg}"
+                                    )),
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 }

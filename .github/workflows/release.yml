@@ -1,0 +1,123 @@
+name: Release GameVault
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version tag (e.g. v0.2.0) to publish a release; leave empty for dry-run build only"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish Windows x64
+    runs-on: windows-latest
+    shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve & sync version from tag
+        id: version
+        run: |
+          $tag = ""
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ("${{ inputs.tag }}".Trim() -ne "") {
+            $tag = "${{ inputs.tag }}".Trim()
+          }
+
+          if ($tag -ne "") {
+            $semver = $tag -replace '^[vV]', ''
+            if ($semver -notmatch '^\d+\.\d+\.\d+([\-+].+)?$') {
+              throw "Invalid release tag '$tag'. Expected format like v0.2.0"
+            }
+
+            $cargoToml = Get-Content -Raw -Path "Cargo.toml"
+            $updated = [regex]::Replace(
+              $cargoToml,
+              '(?m)^version\s*=\s*"[^"]+"',
+              "version = `"$semver`"",
+              1
+            )
+            if ($updated -ne $cargoToml) {
+              Write-Host "Syncing Cargo.toml version to $semver to match tag $tag"
+              Set-Content -Path "Cargo.toml" -Value $updated -NoNewline
+            }
+            "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "should_release=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "tag=dry-run" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "semver=dev" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "should_release=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build optimized release binary
+        run: cargo build --release --bin gamevault
+
+      - name: Package release assets & SHA-256 checksum
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+
+          $exePath = "target/release/gamevault.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Release binary not found at $exePath"
+          }
+
+          $distExe = "release-assets/GameVault.exe"
+          Copy-Item -Path $exePath -Destination $distExe -Force
+
+          $hash = (Get-FileHash -Path $distExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  GameVault.exe" | Set-Content -Path "release-assets/GameVault.exe.sha256" -Encoding Ascii
+
+          $zipFiles = @($distExe)
+          if (Test-Path "assets/gamevault.ico") {
+            Copy-Item -Path "assets/gamevault.ico" -Destination "release-assets/GameVault.ico" -Force
+            $zipFiles += "release-assets/GameVault.ico"
+          }
+          Compress-Archive -Path $zipFiles -DestinationPath "release-assets/GameVault-windows-x64.zip" -Force
+
+          $sizeMb = [Math]::Round((Get-Item $distExe).Length / 1MB, 2)
+          Write-Host "Prepared GameVault.exe ($sizeMb MB) | SHA-256: $hash"
+
+      - name: Upload dry-run artifact
+        if: steps.version.outputs.should_release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameVault-windows-x64
+          path: |
+            release-assets/GameVault.exe
+            release-assets/GameVault.exe.sha256
+            release-assets/GameVault-windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: GameVault ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.version.outputs.tag, '-') }}
+          files: |
+            release-assets/GameVault.exe
+            release-assets/GameVault.exe.sha256
+            release-assets/GameVault-windows-x64.zip

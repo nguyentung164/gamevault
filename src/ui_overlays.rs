@@ -1,16 +1,20 @@
+use crate::app_updater;
 use crate::link_tools::COMMON_ALL_HOSTS;
 use crate::models::{
     GameEntry, ThemePreset, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFont, UpdateStatus, ViewMode,
-    clamp_ui_font_size,
+    clamp_ui_font_size, format_bytes,
 };
 use crate::themes::theme_swatch_color;
-use crate::ui::{ActiveTab, GameVaultApp};
+use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp};
 use crate::ui_sections::{compact_version_short, render_game_mini_banner};
+use chrono::Local;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     input::Input,
+    progress::Progress,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
     switch::Switch,
     tag::Tag,
 };
@@ -24,6 +28,7 @@ use gpui_kit::{
 enum PaletteAction {
     RunScan,
     CheckAllGames,
+    CheckAppUpdate,
     SwitchTab(ActiveTab),
     RunCleanerScan,
     SetViewMode(ViewMode),
@@ -161,6 +166,7 @@ impl GameVaultApp {
         match action {
             PaletteAction::RunScan => self.run_scan(window, cx),
             PaletteAction::CheckAllGames => self.check_all_games(window, cx),
+            PaletteAction::CheckAppUpdate => self.check_app_update(true, window, cx),
             PaletteAction::SwitchTab(tab) => {
                 if tab == ActiveTab::History {
                     self.open_feed_tab(self.feed_sub_tab, window, cx);
@@ -1553,6 +1559,233 @@ impl GameVaultApp {
                 .into_any_element()
         });
 
+        // Card 5: GameVault In-App Self-Updater
+        let (update_status_text, update_status_color, available_release_for_card, is_update_busy) =
+            match &self.app_update_state {
+                AppUpdateUiState::Idle => (
+                    "Chưa kiểm tra trong phiên này.".to_string(),
+                    cx.theme().muted_foreground,
+                    None,
+                    false,
+                ),
+                AppUpdateUiState::Checking => (
+                    "Đang kết nối GitHub Releases để kiểm tra bản mới...".to_string(),
+                    cx.theme().primary,
+                    None,
+                    true,
+                ),
+                AppUpdateUiState::UpToDate {
+                    checked_at,
+                    latest_tag,
+                } => {
+                    let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
+                    let tag_note = latest_tag
+                        .as_deref()
+                        .map(|t| format!(" (mới nhất: {t})"))
+                        .unwrap_or_default();
+                    (
+                        format!("Bạn đang dùng bản mới nhất{tag_note} • Kiểm tra lúc {time_s}"),
+                        cx.theme().success,
+                        None,
+                        false,
+                    )
+                }
+                AppUpdateUiState::NoReleasesYet { checked_at } => {
+                    let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
+                    (
+                        format!(
+                            "Chưa có bản phát hành nào trên GitHub Releases • Kiểm tra lúc {time_s}"
+                        ),
+                        cx.theme().muted_foreground,
+                        None,
+                        false,
+                    )
+                }
+                AppUpdateUiState::Available(rel) => (
+                    format!(
+                        "Đã có phiên bản mới {} ({}) — sẵn sàng cập nhật ngay trong ứng dụng!",
+                        rel.tag_name,
+                        if rel.asset_size > 0 {
+                            format_bytes(rel.asset_size)
+                        } else {
+                            rel.asset_name.clone()
+                        }
+                    ),
+                    cx.theme().success,
+                    Some(rel.clone()),
+                    false,
+                ),
+                AppUpdateUiState::Downloading {
+                    release,
+                    downloaded,
+                    total,
+                    stage_label,
+                } => {
+                    let progress_txt = if let Some(t) = total.filter(|&t| t > 0) {
+                        let pct = ((*downloaded as f64 / t as f64) * 100.0).round() as u32;
+                        format!(
+                            "{stage_label} ({pct}% • {} / {})",
+                            format_bytes(*downloaded),
+                            format_bytes(t)
+                        )
+                    } else {
+                        stage_label.clone()
+                    };
+                    (progress_txt, cx.theme().primary, Some(release.clone()), true)
+                }
+                AppUpdateUiState::Installing { release } => (
+                    format!(
+                        "Đang thay thế GameVault.exe sang {} và khởi động lại...",
+                        release.tag_name
+                    ),
+                    cx.theme().primary,
+                    Some(release.clone()),
+                    true,
+                ),
+                AppUpdateUiState::Error { message, release } => (
+                    format!("Lỗi: {message}"),
+                    cx.theme().danger,
+                    release.clone(),
+                    false,
+                ),
+            };
+
+        let app_update_card = settings_card(
+            IconName::ArrowDown,
+            "Cập nhật ứng dụng GameVault",
+            "Tự động kiểm tra, xác thực SHA-256 và cập nhật GameVault.exe trực tiếp từ GitHub Releases.",
+            cx,
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(format!("Phiên bản hiện tại: v{}", app_updater::CURRENT_VERSION)),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(cx.theme().secondary)
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{}/{}",
+                                            app_updater::GITHUB_REPO_OWNER,
+                                            app_updater::GITHUB_REPO_NAME
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(update_status_color)
+                                .child(update_status_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .when_some(available_release_for_card, |el, rel| {
+                            let tag = rel.tag_name.clone();
+                            el.child(
+                                Button::new("settings-open-app-update")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::ArrowDown)
+                                    .label(format!("Cập nhật {tag}"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_app_update_modal(window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("settings-check-app-update")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .loading(is_update_busy)
+                                .disabled(is_update_busy)
+                                .label("Kiểm tra cập nhật")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.check_app_update(true, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("settings-open-github-releases")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .tooltip("Mở trang GitHub Releases")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_target(app_updater::RELEASES_PAGE_URL, window, cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .pt_3()
+                .border_t_1()
+                .border_color(cx.theme().border.opacity(0.45))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .child("Tự động kiểm tra cập nhật ứng dụng khi khởi động"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Kiểm tra ngầm bản phát hành mới trên GitHub sau khi mở GameVault (không làm chậm khởi động)."),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-sw-auto-app-update")
+                        .checked(self.data.auto_check_app_updates)
+                        .on_change(cx.listener(|this, val, _, cx| {
+                            this.toggle_auto_check_app_updates(*val, cx);
+                        })),
+                ),
+        );
+
         div()
             .relative()
             .flex_1()
@@ -1603,14 +1836,15 @@ impl GameVaultApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
-                                                    .child("Tùy chỉnh theme, quy tắc lọc host tải, tự động hóa nền và bộ sưu tập game"),
+                                                    .child("Tùy chỉnh theme, quy tắc lọc host tải, tự động hóa nền và cập nhật ứng dụng"),
                                             ),
                                     ),
                             )
                             .child(theme_card)
                             .child(host_rules_card)
                             .child(automation_card)
-                            .child(collections_card),
+                            .child(collections_card)
+                            .child(app_update_card),
                     ),
             )
             .vertical_scrollbar(&self.settings_scroll)
@@ -2196,6 +2430,470 @@ impl GameVaultApp {
                 .into_any_element(),
         )
     }
+
+    /// In-App Self-Updater Modal: shows release changelog, live download/SHA-256 progress,
+    /// and 1-click "Cập nhật & Khởi động lại".
+    pub fn render_app_update_modal(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.app_update_modal_open {
+            return None;
+        }
+
+        let (release, progress_info, is_installing, error_msg) = match &self.app_update_state {
+            AppUpdateUiState::Available(rel) => (Some(rel.clone()), None, false, None),
+            AppUpdateUiState::Downloading {
+                release,
+                downloaded,
+                total,
+                stage_label,
+            } => (
+                Some(release.clone()),
+                Some((*downloaded, *total, stage_label.clone())),
+                false,
+                None,
+            ),
+            AppUpdateUiState::Installing { release } => (
+                Some(release.clone()),
+                Some((
+                    release.asset_size,
+                    (release.asset_size > 0).then_some(release.asset_size),
+                    "Đang thay thế GameVault.exe & khởi động lại...".to_string(),
+                )),
+                true,
+                None,
+            ),
+            AppUpdateUiState::Error { message, release } => {
+                (release.clone(), None, false, Some(message.clone()))
+            }
+            _ => return None,
+        };
+
+        let rel = release?;
+        let is_busy = progress_info.is_some() || is_installing;
+        let release_for_install = rel.clone();
+        let release_url = rel.html_url.clone();
+        let skip_ver = rel.version.clone();
+        let published_str = rel
+            .published_at
+            .map(|dt| dt.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string());
+        let size_str = (rel.asset_size > 0).then(|| format_bytes(rel.asset_size));
+        let has_sha256 = rel.sha256_url.is_some();
+
+        let modal = div()
+            .w_full()
+            .max_w(px(560.))
+            .bg(cx.theme().popover)
+            .rounded_2xl()
+            .shadow_lg()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3p5()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Header
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(36.))
+                                    .flex_shrink_0()
+                                    .rounded_xl()
+                                    .bg(cx.theme().success.opacity(0.16))
+                                    .text_color(cx.theme().success)
+                                    .child(Icon::new(IconName::ArrowDown).small()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_bold()
+                                            .truncate()
+                                            .child(format!("Cập nhật {}", rel.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .gap_1p5()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("v{}", app_updater::CURRENT_VERSION))
+                                            .child(Icon::new(IconName::ArrowRight).xsmall())
+                                            .child(
+                                                div()
+                                                    .font_semibold()
+                                                    .text_color(cx.theme().success)
+                                                    .child(rel.tag_name.clone()),
+                                            )
+                                            .when_some(size_str, |el, sz| {
+                                                el.child(format!("• {sz}"))
+                                            })
+                                            .when_some(published_str, |el, dt| {
+                                                el.child(format!("• {dt}"))
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when(!is_installing, |el| {
+                        el.child(
+                            Button::new("app-update-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_overlays(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            // Verification & asset info pills
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().secondary)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::File).xsmall())
+                            .child(rel.asset_name.clone()),
+                    )
+                    .when(has_sha256, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(cx.theme().success.opacity(0.14))
+                                .text_xs()
+                                .font_medium()
+                                .text_color(cx.theme().success)
+                                .child(Icon::new(IconName::CircleCheck).xsmall())
+                                .child("Xác thực SHA-256"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().primary.opacity(0.12))
+                            .text_xs()
+                            .text_color(cx.theme().primary)
+                            .child(Icon::new(IconName::Info).xsmall())
+                            .child("Giữ nguyên toàn bộ thư viện & cài đặt"),
+                    ),
+            )
+            // Scrollable release notes / changelog
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Có gì mới trong phiên bản này"),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_h(px(230.))
+                            .rounded_xl()
+                            .bg(cx.theme().secondary.opacity(0.55))
+                            .border_1()
+                            .border_color(cx.theme().border.opacity(0.45))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("app-update-notes-scroll")
+                                    .w_full()
+                                    .max_h(px(230.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.app_update_notes_scroll)
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(rel.notes.lines().map(|line| {
+                                        let trimmed = line.trim();
+                                        let is_heading = trimmed.starts_with('#');
+                                        let display_line = if is_heading {
+                                            trimmed.trim_start_matches('#').trim().to_string()
+                                        } else if let Some(rest) = trimmed
+                                            .strip_prefix("- ")
+                                            .or_else(|| trimmed.strip_prefix("* "))
+                                        {
+                                            format!("• {rest}")
+                                        } else {
+                                            trimmed.to_string()
+                                        };
+                                        div()
+                                            .text_xs()
+                                            .when(is_heading, |el| {
+                                                el.font_semibold()
+                                                    .pt_1()
+                                                    .text_color(cx.theme().foreground)
+                                            })
+                                            .when(!is_heading, |el| {
+                                                el.text_color(cx.theme().muted_foreground)
+                                            })
+                                            .child(if display_line.is_empty() {
+                                                " ".to_string()
+                                            } else {
+                                                display_line
+                                            })
+                                    })),
+                            )
+                            .vertical_scrollbar(&self.app_update_notes_scroll),
+                    ),
+            )
+            // Live download & install progress bar
+            .when_some(progress_info, |el, (downloaded, total, stage_label)| {
+                let pct_opt = total
+                    .filter(|&t| t > 0)
+                    .map(|t| ((downloaded as f32 / t as f32) * 100.0).clamp(0.0, 100.0));
+                let right_label = match (pct_opt, total) {
+                    (Some(pct), Some(t)) if !is_installing => {
+                        format!(
+                            "{:.0}%  ({} / {})",
+                            pct,
+                            format_bytes(downloaded),
+                            format_bytes(t)
+                        )
+                    }
+                    _ if is_installing => "Hoàn tất...".to_string(),
+                    _ => format_bytes(downloaded),
+                };
+
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .p_3()
+                        .rounded_xl()
+                        .bg(cx.theme().primary.opacity(0.10))
+                        .border_1()
+                        .border_color(cx.theme().primary.opacity(0.3))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(cx.theme().primary)
+                                        .child(Spinner::new().xsmall().color(cx.theme().primary))
+                                        .child(stage_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(cx.theme().foreground)
+                                        .child(right_label),
+                                ),
+                        )
+                        .child(match pct_opt {
+                            Some(pct) if !is_installing => Progress::new("app-update-progress-bar")
+                                .small()
+                                .color(cx.theme().primary)
+                                .value(pct),
+                            _ => Progress::new("app-update-progress-bar")
+                                .small()
+                                .color(cx.theme().primary)
+                                .loading(true),
+                        }),
+                )
+            })
+            // Error callout if previous install/download failed
+            .when_some(error_msg, |el, msg| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .p_3()
+                        .rounded_xl()
+                        .bg(cx.theme().danger.opacity(0.12))
+                        .border_1()
+                        .border_color(cx.theme().danger.opacity(0.35))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .small()
+                                .text_color(cx.theme().danger),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(msg),
+                        ),
+                )
+            })
+            // Footer actions
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.45))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("app-update-open-github")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("GitHub")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_target(&release_url, window, cx);
+                                    })),
+                            )
+                            .when(!is_busy, |el| {
+                                el.child(
+                                    Button::new("app-update-skip")
+                                        .ghost()
+                                        .small()
+                                        .label("Bỏ qua bản này")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.skip_app_update_version(
+                                                skip_ver.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .when(!is_installing, |el| {
+                                el.child(
+                                    Button::new("app-update-later")
+                                        .ghost()
+                                        .small()
+                                        .label(if is_busy { "Thu gọn" } else { "Để sau" })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_overlays(window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("app-update-install-now")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::ArrowDown)
+                                    .loading(is_busy)
+                                    .disabled(is_busy)
+                                    .label(if is_installing {
+                                        "Đang khởi động lại..."
+                                    } else if is_busy {
+                                        "Đang tải..."
+                                    } else {
+                                        "Cập nhật & Khởi động lại"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_app_update_install(
+                                            release_for_install.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            );
+
+        Some(
+            div()
+                .id("app-update-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(black().opacity(0.60))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.close_overlays(window, cx);
+                    }),
+                )
+                .child(modal)
+                .into_any_element(),
+        )
+    }
 }
 
 fn build_palette_commands(
@@ -2222,6 +2920,19 @@ fn build_palette_commands(
             icon: IconName::Bell,
             theme_preview: None,
             action: PaletteAction::CheckAllGames,
+        },
+        PaletteCommand {
+            id: "check-app-update".into(),
+            title: "Kiểm tra cập nhật ứng dụng GameVault".into(),
+            subtitle: format!(
+                "Kiểm tra bản phát hành mới trên GitHub (hiện tại v{})",
+                app_updater::CURRENT_VERSION
+            ),
+            shortcut: None,
+            keywords: "app update cap nhat ung dung phien ban moi github self update".into(),
+            icon: IconName::ArrowDown,
+            theme_preview: None,
+            action: PaletteAction::CheckAppUpdate,
         },
         PaletteCommand {
             id: "tab-dashboard".into(),
