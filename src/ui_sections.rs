@@ -5,6 +5,7 @@ use crate::models::{
 };
 use crate::themes;
 use crate::ui::{ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, StatusFilter};
+use crate::ui_inspector_tabs::{DragTableColumn, DragTableColumnGhost};
 use chrono::Local;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -21,8 +22,8 @@ use gpui_kit::component::{
     tag::Tag,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ObjectFit, ParentElement as _, SharedString,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, ClickEvent, Context, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, WindowControlArea, div,
     hsla, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative,
     uniform_list,
@@ -1586,7 +1587,9 @@ impl GameVaultApp {
         let next_sort = match self.data.sort_by {
             SortBy::Alphabet => SortBy::Size,
             SortBy::Size => SortBy::InstallDate,
-            SortBy::InstallDate => SortBy::Playtime,
+            SortBy::InstallDate => SortBy::WebUpdatedAt,
+            SortBy::WebUpdatedAt => SortBy::OfficialUpdatedAt,
+            SortBy::OfficialUpdatedAt => SortBy::Playtime,
             SortBy::Playtime => SortBy::Alphabet,
         };
         let extra_status_chips = [
@@ -1900,14 +1903,28 @@ impl GameVaultApp {
                             |pane| {
                                 let has_custom_widths =
                                     !self.data.table_prefs.column_widths.is_empty();
+                                let has_custom_order =
+                                    self.data.table_prefs.is_custom_order();
                                 let current_vis =
                                     self.data.table_prefs.ordered_visible(true);
-                                let is_compact_preset =
-                                    current_vis.as_slice() == TableColumn::COMPACT;
-                                let is_standard_preset =
-                                    current_vis.as_slice() == TableColumn::STANDARD;
+                                let hidden_cols: Vec<TableColumn> = self
+                                    .data
+                                    .table_prefs
+                                    .sanitized_order()
+                                    .into_iter()
+                                    .filter(|c| !self.data.table_prefs.is_visible(*c))
+                                    .collect();
+                                let is_compact_preset = self
+                                    .data
+                                    .table_prefs
+                                    .matches_column_set(&TableColumn::COMPACT);
+                                let is_standard_preset = self
+                                    .data
+                                    .table_prefs
+                                    .matches_column_set(&TableColumn::STANDARD);
                                 let is_all_preset =
                                     current_vis.len() == TableColumn::ALL.len();
+                                let vis_len = current_vis.len();
 
                                 pane.child(
                                     div()
@@ -1945,7 +1962,7 @@ impl GameVaultApp {
                                                                 .text_color(
                                                                     cx.theme().muted_foreground,
                                                                 )
-                                                                .child("Bấm từng nhãn để bật/tắt • Kéo vạch phân cách trên tiêu đề cột để chỉnh độ rộng"),
+                                                                .child("Kéo thả tiêu đề cột (hoặc bấm ◀ ▶ bên dưới) để đổi vị trí • Bấm nhãn để bật/tắt • Kéo vạch phân cách để chỉnh độ rộng"),
                                                         ),
                                                 )
                                                 .child(
@@ -2014,7 +2031,10 @@ impl GameVaultApp {
                                                                         .when(!is_all_preset, |b| {
                                                                             b.ghost()
                                                                         })
-                                                                        .label("Tất cả (18)")
+                                                                        .label(format!(
+                                                                            "Tất cả ({})",
+                                                                            TableColumn::ALL.len()
+                                                                        ))
                                                                         .on_click(cx.listener(
                                                                             |this, _, _, cx| {
                                                                                 this.apply_table_column_preset(
@@ -2025,6 +2045,22 @@ impl GameVaultApp {
                                                                         )),
                                                                 ),
                                                         )
+                                                        .when(has_custom_order, |r| {
+                                                            r.child(
+                                                                Button::new("tbl-reset-order")
+                                                                    .ghost()
+                                                                    .xsmall()
+                                                                    .icon(IconName::RefreshCw)
+                                                                    .label("Đặt lại thứ tự")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, window, cx| {
+                                                                            this.reset_table_column_order(
+                                                                                window, cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                            )
+                                                        })
                                                         .when(has_custom_widths, |r| {
                                                             r.child(
                                                                 Button::new("tbl-reset-widths")
@@ -2044,45 +2080,213 @@ impl GameVaultApp {
                                                 ),
                                         )
                                         .child(
+                                            // Active columns in exact display order (drag-and-drop or click ◀ ▶ to reorder)
                                             div()
                                                 .flex()
                                                 .flex_row()
                                                 .flex_wrap()
+                                                .items_center()
                                                 .gap_1p5()
-                                                .children(TableColumn::ALL.into_iter().enumerate().map(
+                                                .children(current_vis.into_iter().enumerate().map(
                                                     |(idx, col)| {
-                                                        let active =
-                                                            self.data.table_prefs.is_visible(col);
                                                         let required = col.is_required();
+                                                        let can_left = idx > 0;
+                                                        let can_right = idx + 1 < vis_len;
                                                         div()
                                                             .id(SharedString::from(format!(
-                                                                "tbl-col-tog-{idx}"
+                                                                "tbl-col-ord-{idx}"
                                                             )))
                                                             .flex()
                                                             .flex_row()
                                                             .items_center()
-                                                            .gap_1()
-                                                            .px_2p5()
-                                                            .py_1()
+                                                            .gap_0p5()
+                                                            .px_1p5()
+                                                            .py_0p5()
                                                             .rounded_full()
                                                             .text_xs()
                                                             .font_medium()
-                                                            .when(!required, |el| {
-                                                                el.cursor_pointer()
+                                                            .bg(cx.theme().primary.opacity(0.16))
+                                                            .text_color(cx.theme().primary)
+                                                            .on_drag(
+                                                                DragTableColumn(col),
+                                                                move |drag: &DragTableColumn, _, _, cx| {
+                                                                    cx.new(|_| DragTableColumnGhost {
+                                                                        label: drag.0.label(),
+                                                                    })
+                                                                },
+                                                            )
+                                                            .drag_over::<DragTableColumn>(
+                                                                |style, _, _, cx| {
+                                                                    style
+                                                                        .bg(cx
+                                                                            .theme()
+                                                                            .primary
+                                                                            .opacity(0.32))
+                                                                        .border_1()
+                                                                        .border_color(
+                                                                            cx.theme().primary,
+                                                                        )
+                                                                },
+                                                            )
+                                                            .on_drop(cx.listener(
+                                                                move |this, drag: &DragTableColumn, _, cx| {
+                                                                    this.reorder_table_column(
+                                                                        drag.0, col, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .when(can_left, |pill| {
+                                                                pill.child(
+                                                                    div()
+                                                                        .id(SharedString::from(format!(
+                                                                            "tbl-col-mv-l-{idx}"
+                                                                        )))
+                                                                        .px_1()
+                                                                        .rounded_full()
+                                                                        .cursor_pointer()
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .primary
+                                                                                .opacity(0.8),
+                                                                        )
+                                                                        .hover(|s| {
+                                                                            s.bg(cx
+                                                                                .theme()
+                                                                                .primary
+                                                                                .opacity(0.22))
+                                                                                .text_color(
+                                                                                    cx.theme()
+                                                                                        .primary,
+                                                                                )
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.nudge_table_column(
+                                                                                    col, -1, true, cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child("◀"),
+                                                                )
                                                             })
-                                                            .bg(if active {
-                                                                cx.theme().primary.opacity(0.16)
-                                                            } else {
-                                                                cx.theme().secondary.opacity(0.75)
+                                                            .child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "tbl-col-tog-on-{idx}"
+                                                                    )))
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .px_1()
+                                                                    .py_0p5()
+                                                                    .rounded_full()
+                                                                    .when(!required, |el| {
+                                                                        el.cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(cx
+                                                                                    .theme()
+                                                                                    .list_hover)
+                                                                            })
+                                                                            .on_click(cx.listener(
+                                                                                move |this, _, _, cx| {
+                                                                                    this.toggle_table_column(
+                                                                                        col, cx,
+                                                                                    );
+                                                                                },
+                                                                            ))
+                                                                    })
+                                                                    .child(
+                                                                        Icon::new(IconName::Check)
+                                                                            .xsmall(),
+                                                                    )
+                                                                    .child(col.label()),
+                                                            )
+                                                            .when(can_right, |pill| {
+                                                                pill.child(
+                                                                    div()
+                                                                        .id(SharedString::from(format!(
+                                                                            "tbl-col-mv-r-{idx}"
+                                                                        )))
+                                                                        .px_1()
+                                                                        .rounded_full()
+                                                                        .cursor_pointer()
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .primary
+                                                                                .opacity(0.8),
+                                                                        )
+                                                                        .hover(|s| {
+                                                                            s.bg(cx
+                                                                                .theme()
+                                                                                .primary
+                                                                                .opacity(0.22))
+                                                                                .text_color(
+                                                                                    cx.theme()
+                                                                                        .primary,
+                                                                                )
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.nudge_table_column(
+                                                                                    col, 1, true, cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child("▶"),
+                                                                )
                                                             })
-                                                            .text_color(if active {
-                                                                cx.theme().primary
-                                                            } else {
-                                                                cx.theme().muted_foreground
-                                                            })
-                                                            .when(!required, |el| {
-                                                                el.hover(|s| {
+                                                    },
+                                                )),
+                                        )
+                                        .when(!hidden_cols.is_empty(), |box_el| {
+                                            box_el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .pt_1()
+                                                    .border_t_1()
+                                                    .border_color(cx.theme().border.opacity(0.45))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .mr_1()
+                                                            .child("Đang ẩn:"),
+                                                    )
+                                                    .children(hidden_cols.into_iter().enumerate().map(
+                                                        |(idx, col)| {
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "tbl-col-tog-off-{idx}"
+                                                                )))
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .px_2p5()
+                                                                .py_1()
+                                                                .rounded_full()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .cursor_pointer()
+                                                                .bg(cx
+                                                                    .theme()
+                                                                    .secondary
+                                                                    .opacity(0.75))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .hover(|s| {
                                                                     s.bg(cx.theme().list_hover)
+                                                                        .text_color(
+                                                                            cx.theme().foreground,
+                                                                        )
                                                                 })
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
@@ -2091,19 +2295,15 @@ impl GameVaultApp {
                                                                         );
                                                                     },
                                                                 ))
-                                                            })
-                                                            .child(
-                                                                Icon::new(if active {
-                                                                    IconName::Check
-                                                                } else {
-                                                                    IconName::Plus
-                                                                })
-                                                                .xsmall(),
-                                                            )
-                                                            .child(col.label())
-                                                    },
-                                                )),
-                                        ),
+                                                                .child(
+                                                                    Icon::new(IconName::Plus)
+                                                                        .xsmall(),
+                                                                )
+                                                                .child(col.label())
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 )
                             },
                         )

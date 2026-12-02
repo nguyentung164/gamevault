@@ -403,12 +403,22 @@ pub fn parse_rss_or_atom_xml(
                         .and_then(|n| extract_html_payload(n, cleaned_xml))
                 });
 
+            let published_at = first_child_by_name(entry, "published")
+                .map(|n| normalize_whitespace(&collect_text_content(n)))
+                .and_then(|s| crate::scraper_engine::parse_web_date(&s));
+            let modified_at = first_child_by_name(entry, "updated")
+                .map(|n| normalize_whitespace(&collect_text_content(n)))
+                .and_then(|s| crate::scraper_engine::parse_web_date(&s))
+                .or(published_at);
+
             push_feed_candidate(
                 &mut results,
                 &mut seen_urls,
                 title,
                 raw_link,
                 inline_html,
+                published_at,
+                modified_at,
                 base_parsed.as_ref(),
                 site,
                 query,
@@ -430,12 +440,23 @@ pub fn parse_rss_or_atom_xml(
                         .and_then(|n| extract_html_payload(n, cleaned_xml))
                 });
 
+            let published_at = first_child_by_name(item, "pubDate")
+                .or_else(|| first_child_by_name(item, "date"))
+                .map(|n| normalize_whitespace(&collect_text_content(n)))
+                .and_then(|s| crate::scraper_engine::parse_web_date(&s));
+            let modified_at = first_child_by_name(item, "updated")
+                .map(|n| normalize_whitespace(&collect_text_content(n)))
+                .and_then(|s| crate::scraper_engine::parse_web_date(&s))
+                .or(published_at);
+
             push_feed_candidate(
                 &mut results,
                 &mut seen_urls,
                 title,
                 raw_link,
                 inline_html,
+                published_at,
+                modified_at,
                 base_parsed.as_ref(),
                 site,
                 query,
@@ -459,6 +480,8 @@ fn push_feed_candidate(
     title: String,
     raw_link: Option<String>,
     inline_html: Option<String>,
+    published_at: Option<chrono::DateTime<chrono::Utc>>,
+    modified_at: Option<chrono::DateTime<chrono::Utc>>,
     base_url: Option<&Url>,
     site: &SiteSource,
     query: &str,
@@ -493,6 +516,8 @@ fn push_feed_candidate(
             page_url,
             score,
             detected_version,
+            published_at,
+            modified_at,
         },
         inline_html,
     ));

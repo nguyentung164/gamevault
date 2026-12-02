@@ -1544,9 +1544,10 @@ impl GameVaultApp {
                             let _permit = permit_sem.acquire_owned().await;
                             let id = g.id.clone();
                             let name = g.display_name().to_string();
-                            let (status, remote) =
-                                scraper_engine::check_game_update(&c, &g, &sites).await;
-                            let _ = tx_one.send((id, name, status, remote));
+                            let (status, remote, store_res) =
+                                crate::store_updates::check_game_with_store_updates(&c, &g, &sites)
+                                    .await;
+                            let _ = tx_one.send((id, name, status, remote, store_res));
                         }));
                     }
                     drop(tx);
@@ -1566,7 +1567,7 @@ impl GameVaultApp {
                     .background_executor()
                     .spawn(async move { rx_clone.lock().ok()?.recv().ok() })
                     .await;
-                let Some((id, name, status, remote)) = next_item else {
+                let Some((id, name, status, remote, store_res)) = next_item else {
                     break;
                 };
                 done += 1;
@@ -1583,6 +1584,20 @@ impl GameVaultApp {
                                 }
                             }
                             g.remote = Some(r);
+                        }
+                        if let Some(off) = store_res.official_update {
+                            g.official_update = Some(off);
+                        }
+                        if g.steam_appid.is_none() && store_res.resolved_steam_appid.is_some() {
+                            g.steam_appid = store_res.resolved_steam_appid;
+                        }
+                        if let Some(new_gog_id) = store_res.resolved_gog_id {
+                            g.gog_product_id = Some(new_gog_id);
+                        }
+                        if g.platform == crate::models::GamePlatform::Unknown {
+                            if let Some(p) = store_res.detected_platform {
+                                g.platform = p;
+                            }
                         }
                     }
                     app.check_progress = Some((done, total, name));
@@ -2547,6 +2562,45 @@ impl GameVaultApp {
         self.persist();
         window.push_notification(
             Notification::info("Đã đặt lại độ rộng mặc định cho các cột bảng"),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn reorder_table_column(
+        &mut self,
+        from: crate::models::TableColumn,
+        to: crate::models::TableColumn,
+        cx: &mut Context<Self>,
+    ) {
+        if self.data.table_prefs.move_column(from, to) {
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    pub fn nudge_table_column(
+        &mut self,
+        col: crate::models::TableColumn,
+        delta: isize,
+        include_drive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .data
+            .table_prefs
+            .move_visible_column_by(col, delta, include_drive)
+        {
+            self.persist();
+            cx.notify();
+        }
+    }
+
+    pub fn reset_table_column_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.data.table_prefs.reset_order();
+        self.persist();
+        window.push_notification(
+            Notification::info("Đã đặt lại thứ tự mặc định cho các cột bảng"),
             cx,
         );
         cx.notify();

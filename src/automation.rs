@@ -492,6 +492,9 @@ mod tests {
             update_history: Vec::new(),
             save_path: None,
             tags: Vec::new(),
+            platform: crate::models::GamePlatform::Unknown,
+            gog_product_id: None,
+            official_update: None,
         }
     }
 
@@ -512,6 +515,9 @@ mod tests {
             download_links: links,
             checked_at: Utc::now(),
             candidates,
+            web_updated_at: None,
+            web_published_at: None,
+            detected_steam_appid: None,
         }
     }
 
@@ -532,6 +538,8 @@ mod tests {
             page_url: url.to_string(),
             score,
             detected_version: ver.map(String::from),
+            published_at: None,
+            modified_at: None,
         }
     }
 

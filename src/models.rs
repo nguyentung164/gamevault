@@ -276,6 +276,8 @@ pub enum SortBy {
     Size,
     InstallDate,
     Playtime,
+    WebUpdatedAt,
+    OfficialUpdatedAt,
 }
 
 impl SortBy {
@@ -285,8 +287,70 @@ impl SortBy {
             Self::Size => "Kích thước",
             Self::InstallDate => "Ngày cài",
             Self::Playtime => "Giờ chơi",
+            Self::WebUpdatedAt => "Ngày web đăng",
+            Self::OfficialUpdatedAt => "Update gốc",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum GamePlatform {
+    #[default]
+    Unknown,
+    Steam,
+    Gog,
+    Epic,
+    Ubisoft,
+    Ea,
+    Xbox,
+}
+
+impl GamePlatform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Chưa rõ",
+            Self::Steam => "Steam",
+            Self::Gog => "GOG",
+            Self::Epic => "Epic",
+            Self::Ubisoft => "Ubisoft",
+            Self::Ea => "EA",
+            Self::Xbox => "Xbox / MS",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::Unknown => "",
+            Self::Steam => "Steam",
+            Self::Gog => "GOG",
+            Self::Epic => "Epic",
+            Self::Ubisoft => "Ubi",
+            Self::Ea => "EA",
+            Self::Xbox => "Xbox",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfficialUpdateInfo {
+    /// Store that supplied this official update timestamp (Steam, GOG, Epic).
+    pub store: GamePlatform,
+    /// Official update timestamp (exact version match when `matched_web_version == true`, else latest store update).
+    pub updated_at: DateTime<Utc>,
+    /// True when `updated_at` matched the game's web version / Steam BuildID specifically.
+    #[serde(default)]
+    pub matched_web_version: bool,
+    /// Matched or latest official version / build string (e.g. "Build 26731706", "v4.6.1").
+    #[serde(default)]
+    pub version_label: Option<String>,
+    /// Latest Steam public branch BuildID (from Steam Anonymous PICS).
+    #[serde(default)]
+    pub steam_build_id: Option<String>,
+    /// Optional patch-note / announcement title from the store.
+    #[serde(default)]
+    pub note_title: Option<String>,
+    /// When GameVault fetched this store update info.
+    pub checked_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -332,6 +396,8 @@ pub enum TableColumn {
     Size,
     LocalVersion,
     RemoteVersion,
+    WebUpdatedAt,
+    OfficialUpdatedAt,
     Status,
     InstallDate,
     PlayStatus,
@@ -348,12 +414,14 @@ pub enum TableColumn {
 }
 
 impl TableColumn {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Name,
         Self::Drive,
         Self::Size,
         Self::LocalVersion,
         Self::RemoteVersion,
+        Self::WebUpdatedAt,
+        Self::OfficialUpdatedAt,
         Self::Status,
         Self::InstallDate,
         Self::PlayStatus,
@@ -378,12 +446,14 @@ impl TableColumn {
         Self::Actions,
     ];
 
-    pub const STANDARD: [Self; 10] = [
+    pub const STANDARD: [Self; 12] = [
         Self::Name,
         Self::Drive,
         Self::Size,
         Self::LocalVersion,
         Self::RemoteVersion,
+        Self::WebUpdatedAt,
+        Self::OfficialUpdatedAt,
         Self::Status,
         Self::InstallDate,
         Self::PlayStatus,
@@ -398,6 +468,8 @@ impl TableColumn {
             Self::Size => "Dung lượng",
             Self::LocalVersion => "Bản máy",
             Self::RemoteVersion => "Bản web",
+            Self::WebUpdatedAt => "Ngày web đăng",
+            Self::OfficialUpdatedAt => "Update gốc",
             Self::Status => "Trạng thái",
             Self::InstallDate => "Ngày cài",
             Self::PlayStatus => "Tiến độ",
@@ -420,15 +492,17 @@ impl TableColumn {
 
     pub fn default_width(self) -> f32 {
         match self {
-            Self::Name => 270.0,
+            Self::Name => 260.0,
             Self::Drive => 54.0,
-            Self::Size => 92.0,
-            Self::LocalVersion => 116.0,
-            Self::RemoteVersion => 114.0,
-            Self::Status => 104.0,
-            Self::InstallDate => 98.0,
-            Self::PlayStatus => 102.0,
-            Self::Tags => 150.0,
+            Self::Size => 90.0,
+            Self::LocalVersion => 112.0,
+            Self::RemoteVersion => 112.0,
+            Self::WebUpdatedAt => 104.0,
+            Self::OfficialUpdatedAt => 142.0,
+            Self::Status => 102.0,
+            Self::InstallDate => 96.0,
+            Self::PlayStatus => 100.0,
+            Self::Tags => 144.0,
             Self::SourceSite => 136.0,
             Self::DownloadLinks => 84.0,
             Self::Playtime => 86.0,
@@ -446,6 +520,7 @@ impl TableColumn {
             Self::Name => 150.0,
             Self::Drive => 44.0,
             Self::Actions => 74.0,
+            Self::OfficialUpdatedAt => 96.0,
             Self::FolderPath | Self::Notes | Self::Tags => 90.0,
             _ => 64.0,
         }
@@ -470,6 +545,8 @@ impl TableColumn {
         match self {
             Self::Name => Some(SortBy::Alphabet),
             Self::Size => Some(SortBy::Size),
+            Self::WebUpdatedAt => Some(SortBy::WebUpdatedAt),
+            Self::OfficialUpdatedAt => Some(SortBy::OfficialUpdatedAt),
             Self::InstallDate => Some(SortBy::InstallDate),
             Self::Playtime => Some(SortBy::Playtime),
             _ => None,
@@ -481,19 +558,29 @@ impl TableColumn {
 pub struct TablePreferences {
     #[serde(default = "default_table_columns")]
     pub visible_columns: Vec<TableColumn>,
+    #[serde(default = "default_column_order")]
+    pub column_order: Vec<TableColumn>,
     #[serde(default)]
     pub column_widths: HashMap<TableColumn, f32>,
+    #[serde(default)]
+    pub v2_date_columns_migrated: bool,
 }
 
 pub fn default_table_columns() -> Vec<TableColumn> {
     TableColumn::STANDARD.to_vec()
 }
 
+pub fn default_column_order() -> Vec<TableColumn> {
+    TableColumn::ALL.to_vec()
+}
+
 impl Default for TablePreferences {
     fn default() -> Self {
         Self {
             visible_columns: default_table_columns(),
+            column_order: default_column_order(),
             column_widths: HashMap::new(),
+            v2_date_columns_migrated: true,
         }
     }
 }
@@ -527,35 +614,113 @@ impl TablePreferences {
             self.visible_columns.remove(pos);
         } else {
             self.visible_columns.push(col);
-            self.normalize_order();
         }
     }
 
     pub fn set_columns(&mut self, cols: &[TableColumn]) {
-        self.visible_columns = cols.to_vec();
-        if !self.visible_columns.contains(&TableColumn::Name) {
-            self.visible_columns.insert(0, TableColumn::Name);
+        let mut next: Vec<TableColumn> = Vec::with_capacity(cols.len() + 1);
+        for &c in cols {
+            if !next.contains(&c) {
+                next.push(c);
+            }
         }
-        self.normalize_order();
+        if !next.contains(&TableColumn::Name) {
+            next.insert(0, TableColumn::Name);
+        }
+        self.visible_columns = next;
+    }
+
+    pub fn matches_column_set(&self, cols: &[TableColumn]) -> bool {
+        let current = self.ordered_visible(true);
+        current.len() == cols.len() && cols.iter().all(|c| current.contains(c))
     }
 
     pub fn reset_widths(&mut self) {
         self.column_widths.clear();
     }
 
+    pub fn sanitized_order(&self) -> Vec<TableColumn> {
+        let mut out: Vec<TableColumn> = Vec::with_capacity(TableColumn::ALL.len());
+        for &c in &self.column_order {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        for c in TableColumn::ALL {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     pub fn ordered_visible(&self, include_drive: bool) -> Vec<TableColumn> {
-        TableColumn::ALL
+        self.sanitized_order()
             .into_iter()
             .filter(|c| self.is_visible(*c) && (include_drive || *c != TableColumn::Drive))
             .collect()
     }
 
-    fn normalize_order(&mut self) {
-        let current = self.visible_columns.clone();
-        self.visible_columns = TableColumn::ALL
-            .into_iter()
-            .filter(|c| c.is_required() || current.contains(c))
-            .collect();
+    /// Move `from` column to the position of `to` column in `column_order`.
+    pub fn move_column(&mut self, from: TableColumn, to: TableColumn) -> bool {
+        if from == to {
+            return false;
+        }
+        let mut order = self.sanitized_order();
+        let Some(from_idx) = order.iter().position(|c| *c == from) else {
+            return false;
+        };
+        let Some(to_idx) = order.iter().position(|c| *c == to) else {
+            return false;
+        };
+        let item = order.remove(from_idx);
+        order.insert(to_idx, item);
+        self.column_order = order;
+        true
+    }
+
+    /// Shift a visible column left (`delta = -1`) or right (`delta = 1`) relative to its visible neighbors.
+    pub fn move_visible_column_by(
+        &mut self,
+        col: TableColumn,
+        delta: isize,
+        include_drive: bool,
+    ) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let vis = self.ordered_visible(include_drive);
+        let Some(pos) = vis.iter().position(|c| *c == col) else {
+            return false;
+        };
+        let target_idx = pos as isize + delta;
+        if target_idx < 0 || target_idx >= vis.len() as isize {
+            return false;
+        }
+        let target_col = vis[target_idx as usize];
+        self.move_column(col, target_col)
+    }
+
+    pub fn reset_order(&mut self) {
+        self.column_order = default_column_order();
+    }
+
+    pub fn is_custom_order(&self) -> bool {
+        self.sanitized_order().as_slice() != TableColumn::ALL
+    }
+
+    pub fn ensure_v2_date_columns(&mut self) {
+        if self.v2_date_columns_migrated {
+            return;
+        }
+        self.v2_date_columns_migrated = true;
+        if !self.visible_columns.contains(&TableColumn::WebUpdatedAt) {
+            self.visible_columns.push(TableColumn::WebUpdatedAt);
+        }
+        if !self.visible_columns.contains(&TableColumn::OfficialUpdatedAt) {
+            self.visible_columns.push(TableColumn::OfficialUpdatedAt);
+        }
+        self.column_order = self.sanitized_order();
     }
 }
 
@@ -736,6 +901,10 @@ pub struct RemoteCandidate {
     pub page_url: String,
     pub score: f32,
     pub detected_version: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub modified_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -749,6 +918,21 @@ pub struct RemoteInfo {
     pub checked_at: DateTime<Utc>,
     #[serde(default)]
     pub candidates: Vec<RemoteCandidate>,
+    /// Date/time the web source uploaded or last updated this release post.
+    #[serde(default)]
+    pub web_updated_at: Option<DateTime<Utc>>,
+    /// Original publish date of the web post (when distinct from modified/updated date).
+    #[serde(default)]
+    pub web_published_at: Option<DateTime<Utc>>,
+    /// Steam AppID extracted from links inside the scraped web post (if present).
+    #[serde(default)]
+    pub detected_steam_appid: Option<u32>,
+}
+
+impl RemoteInfo {
+    pub fn effective_web_date(&self) -> Option<DateTime<Utc>> {
+        self.web_updated_at.or(self.web_published_at)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -835,6 +1019,15 @@ pub struct GameEntry {
     /// User-defined tags / collections (e.g. "Việt hóa", "Co-op").
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Detected original store/platform from local game folder files.
+    #[serde(default)]
+    pub platform: GamePlatform,
+    /// Optional GOG product ID detected locally from `goggame-<id>.info`.
+    #[serde(default)]
+    pub gog_product_id: Option<String>,
+    /// Official store update timestamp & build metadata (Steam PICS/Patch Notes, GOGDB, Epic egdata).
+    #[serde(default)]
+    pub official_update: Option<OfficialUpdateInfo>,
 }
 
 pub fn format_playtime(seconds: u64) -> String {
@@ -930,6 +1123,40 @@ pub fn filter_and_sort_games<'a>(
             SortBy::Playtime => a
                 .playtime_seconds
                 .cmp(&b.playtime_seconds)
+                .then_with(|| {
+                    a.display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name().to_ascii_lowercase())
+                }),
+            SortBy::WebUpdatedAt => a
+                .remote
+                .as_ref()
+                .and_then(|r| r.effective_web_date())
+                .map(|d| d.timestamp())
+                .unwrap_or(0)
+                .cmp(
+                    &b.remote
+                        .as_ref()
+                        .and_then(|r| r.effective_web_date())
+                        .map(|d| d.timestamp())
+                        .unwrap_or(0),
+                )
+                .then_with(|| {
+                    a.display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name().to_ascii_lowercase())
+                }),
+            SortBy::OfficialUpdatedAt => a
+                .official_update
+                .as_ref()
+                .map(|o| o.updated_at.timestamp())
+                .unwrap_or(0)
+                .cmp(
+                    &b.official_update
+                        .as_ref()
+                        .map(|o| o.updated_at.timestamp())
+                        .unwrap_or(0),
+                )
                 .then_with(|| {
                     a.display_name()
                         .to_ascii_lowercase()
@@ -1091,6 +1318,9 @@ mod tests {
             update_history: Vec::new(),
             save_path: None,
             tags: Vec::new(),
+            platform: GamePlatform::Unknown,
+            gog_product_id: None,
+            official_update: None,
         }
     }
 
@@ -1229,5 +1459,39 @@ mod tests {
             prefs.width_of(TableColumn::LocalVersion),
             TableColumn::LocalVersion.default_width()
         );
+
+        // Custom column reordering (drag-and-drop & nudge left/right) + persistence + reset
+        assert!(!prefs.is_custom_order());
+        assert!(prefs.move_column(TableColumn::OfficialUpdatedAt, TableColumn::Size));
+        assert!(prefs.is_custom_order());
+        let vis_reordered = prefs.ordered_visible(true);
+        let off_idx = vis_reordered
+            .iter()
+            .position(|c| *c == TableColumn::OfficialUpdatedAt)
+            .unwrap();
+        let size_idx = vis_reordered
+            .iter()
+            .position(|c| *c == TableColumn::Size)
+            .unwrap();
+        assert!(off_idx < size_idx);
+        assert!(prefs.move_visible_column_by(TableColumn::OfficialUpdatedAt, 1, true));
+        let vis_nudged = prefs.ordered_visible(true);
+        assert_eq!(vis_nudged[off_idx + 1], TableColumn::OfficialUpdatedAt);
+
+        let reordered_json = serde_json::to_string(&prefs).unwrap();
+        let reordered_decoded: TablePreferences = serde_json::from_str(&reordered_json).unwrap();
+        assert_eq!(reordered_decoded.ordered_visible(true), vis_nudged);
+
+        prefs.reset_order();
+        assert!(!prefs.is_custom_order());
+
+        // Legacy TablePreferences migration automatically enables the new update date columns
+        let legacy_prefs_json = r#"{"visible_columns":["Name","Drive","RemoteVersion","Status","Actions"]}"#;
+        let mut legacy_prefs: TablePreferences = serde_json::from_str(legacy_prefs_json).unwrap();
+        assert!(!legacy_prefs.v2_date_columns_migrated);
+        legacy_prefs.ensure_v2_date_columns();
+        assert!(legacy_prefs.v2_date_columns_migrated);
+        assert!(legacy_prefs.is_visible(TableColumn::WebUpdatedAt));
+        assert!(legacy_prefs.is_visible(TableColumn::OfficialUpdatedAt));
     }
 }

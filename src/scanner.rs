@@ -1,4 +1,4 @@
-use crate::models::{GameEntry, PlayStatus, ScanFolder, UpdateStatus, VersionSource};
+use crate::models::{GameEntry, GamePlatform, PlayStatus, ScanFolder, UpdateStatus, VersionSource};
 use crate::version::{clean_game_name, extract_version};
 use chrono::Utc;
 use pelite::pe32::Pe as Pe32;
@@ -191,6 +191,13 @@ pub fn scan_all_folders(
             game.watched_sources = prev.watched_sources.clone();
             game.update_history = prev.update_history.clone();
             game.save_path = prev.save_path.clone();
+            if game.platform == GamePlatform::Unknown {
+                game.platform = prev.platform;
+            }
+            if game.gog_product_id.is_none() {
+                game.gog_product_id = prev.gog_product_id.clone();
+            }
+            game.official_update = prev.official_update.clone();
             let auto_tags = game.tags.clone();
             game.tags = prev.tags.clone();
             merge_auto_tags(&mut game.tags, &auto_tags);
@@ -282,6 +289,7 @@ fn inspect_game_dir(
     let id = format!("game_{:x}", fnv1a_hash(&normalize_path_key(dir)));
     let installed_at = read_dir_install_time(dir);
     let steam_appid = detect_steam_appid(dir, executable.as_deref());
+    let (platform, gog_product_id) = detect_game_platform(dir, executable.as_deref(), steam_appid);
     let tags = detect_game_auto_tags(dir, &folder_name);
 
     Some(GameEntry {
@@ -318,7 +326,175 @@ fn inspect_game_dir(
         update_history: Vec::new(),
         save_path: None,
         tags,
+        platform,
+        gog_product_id,
+        official_update: None,
     })
+}
+
+/// Detect the game's original storefront/platform (Steam, GOG, Epic, Ubisoft, EA, Xbox)
+/// and optional GOG product ID from marker files in the game directory & executable folder.
+pub fn detect_game_platform(
+    dir: &Path,
+    executable: Option<&Path>,
+    steam_appid: Option<u32>,
+) -> (GamePlatform, Option<String>) {
+    let mut dirs_to_check: Vec<PathBuf> = vec![dir.to_path_buf()];
+    if let Some(exe_parent) = executable.and_then(|p| p.parent()) {
+        if exe_parent != dir {
+            dirs_to_check.push(exe_parent.to_path_buf());
+        }
+    }
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten().take(20) {
+            let sub = entry.path();
+            if !sub.is_dir() {
+                continue;
+            }
+            let sub_lc = sub
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if IGNORED_DIRS.contains(&sub_lc.as_str())
+                || sub_lc.ends_with("_data")
+                || sub_lc == "content"
+            {
+                continue;
+            }
+            if !dirs_to_check.contains(&sub) {
+                dirs_to_check.push(sub);
+            }
+        }
+    }
+
+    let mut has_steam = steam_appid.is_some();
+    let mut has_gog = false;
+    let mut gog_root_id: Option<String> = None;
+    let mut gog_fallback_id: Option<String> = None;
+    let mut has_epic_strong = false;
+    let mut has_eos_sdk = false;
+    let mut has_ubisoft = false;
+    let mut has_ea = false;
+    let mut has_xbox = false;
+
+    for check_dir in &dirs_to_check {
+        let Ok(rd) = fs::read_dir(check_dir) else {
+            continue;
+        };
+        for entry in rd.flatten().take(120) {
+            let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if fname.starts_with("goggame-") && fname.ends_with(".info") {
+                has_gog = true;
+                let stem = fname
+                    .trim_start_matches("goggame-")
+                    .trim_end_matches(".info");
+                if gog_fallback_id.is_none()
+                    && !stem.is_empty()
+                    && stem.chars().all(|c| c.is_ascii_digit())
+                {
+                    gog_fallback_id = Some(stem.to_string());
+                }
+                if gog_root_id.is_none() {
+                    if let Some(root_id) = read_gog_root_game_id(&entry.path()) {
+                        gog_root_id = Some(root_id);
+                    }
+                }
+            } else if fname == "galaxy64.dll"
+                || fname == "galaxy.dll"
+                || fname == "gog.ico"
+                || (fname.starts_with("goggame-") && fname.ends_with(".dll"))
+            {
+                has_gog = true;
+            } else if fname == "steam_api64.dll"
+                || fname == "steam_api.dll"
+                || fname == "steam_appid.txt"
+                || fname == "steam_settings"
+                || STEAM_EMU_INI_FILES.contains(&fname.as_str())
+            {
+                has_steam = true;
+            } else if fname == ".egstore" {
+                has_epic_strong = true;
+            } else if fname.starts_with("eossdk-") && fname.ends_with(".dll") {
+                has_eos_sdk = true;
+            } else if fname.starts_with("uplay_r1")
+                || fname.starts_with("uplay_r2")
+                || fname.starts_with("upc_r2")
+                || fname == "uplay_install.state"
+            {
+                has_ubisoft = true;
+            } else if fname == "activation64.dll"
+                || fname == "dbdata.dll"
+                || fname.contains("anadius")
+                || fname == "eadesktop"
+                || fname == "origin"
+            {
+                has_ea = true;
+            } else if fname == "microsoftgame.config"
+                || fname == "appxmanifest.xml"
+                || fname == "xgameruntime.dll"
+            {
+                has_xbox = true;
+            }
+        }
+    }
+
+    // Precedence: GOG & Ubisoft/EA/Xbox markers are store-specific; Steam beats generic EOSSDK (many Steam games bundle EOS for crossplay).
+    let platform = if has_gog {
+        GamePlatform::Gog
+    } else if has_ubisoft {
+        GamePlatform::Ubisoft
+    } else if has_ea {
+        GamePlatform::Ea
+    } else if has_xbox {
+        GamePlatform::Xbox
+    } else if has_epic_strong && !has_steam {
+        GamePlatform::Epic
+    } else if has_steam {
+        GamePlatform::Steam
+    } else if has_eos_sdk {
+        GamePlatform::Epic
+    } else {
+        GamePlatform::Unknown
+    };
+
+    let gog_product_id = gog_root_id.or(gog_fallback_id);
+    (platform, gog_product_id)
+}
+
+/// Read `"rootGameId"` (or fallback `"gameId"`) from a `goggame-*.info` JSON file so DLC `.info`
+/// files resolve to the base game's GOG product ID instead of a DLC product ID.
+fn read_gog_root_game_id(info_path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(info_path).ok()?;
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let id = val
+        .get("rootGameId")
+        .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string())))
+        .or_else(|| {
+            val.get("gameId")
+                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string())))
+        })?;
+    let clean = id.trim();
+    if !clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()) {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+
+/// Scan a GOG game directory for its base `"rootGameId"` from any `goggame-*.info` file.
+pub fn detect_gog_root_product_id(dir: &Path) -> Option<String> {
+    let rd = fs::read_dir(dir).ok()?;
+    for entry in rd.flatten().take(120) {
+        let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if fname.starts_with("goggame-") && fname.ends_with(".info") {
+            if let Some(root_id) = read_gog_root_game_id(&entry.path()) {
+                return Some(root_id);
+            }
+        }
+    }
+    None
 }
 
 /// Detect Steam AppID from `steam_appid.txt` or Steam emulator `.ini` files
@@ -1360,6 +1536,49 @@ mod tests {
         let mut user_tags = vec!["Việt hóa".to_string(), "Co-op".to_string()];
         merge_auto_tags(&mut user_tags, &tags1);
         assert_eq!(user_tags.len(), 4); // Việt hóa (kept), Co-op, Online-Fix, Modded
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_game_platforms_and_gog_product_id() {
+        let tmp =
+            std::env::temp_dir().join(format!("gamevault_platform_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        // 1. GOG with DLC info file appearing first alphabetically -> must read rootGameId (base game)
+        let gog = tmp.join("Stellaris");
+        fs::create_dir_all(&gog).unwrap();
+        fs::write(
+            gog.join("goggame-1122806862.info"),
+            r#"{"gameId":"1122806862","rootGameId":"1508702879","name":"Stellaris: Leviathans Story Pack"}"#,
+        )
+        .unwrap();
+        let (p_gog, id_gog) = detect_game_platform(&gog, None, None);
+        assert_eq!(p_gog, GamePlatform::Gog);
+        assert_eq!(id_gog.as_deref(), Some("1508702879"));
+        assert_eq!(detect_gog_root_product_id(&gog).as_deref(), Some("1508702879"));
+
+        // 2. Steam with bundled EOSSDK (Steam must win)
+        let steam_eos = tmp.join("Hades II");
+        fs::create_dir_all(&steam_eos).unwrap();
+        fs::write(steam_eos.join("steam_api64.dll"), b"dll").unwrap();
+        fs::write(steam_eos.join("EOSSDK-Win64-Shipping.dll"), b"dll").unwrap();
+        let (p_steam, _) = detect_game_platform(&steam_eos, None, Some(1145350));
+        assert_eq!(p_steam, GamePlatform::Steam);
+
+        // 3. Epic exclusive
+        let epic = tmp.join("Alan Wake 2");
+        fs::create_dir_all(epic.join(".egstore")).unwrap();
+        let (p_epic, _) = detect_game_platform(&epic, None, None);
+        assert_eq!(p_epic, GamePlatform::Epic);
+
+        // 4. Ubisoft
+        let ubi = tmp.join("Anno 1800");
+        fs::create_dir_all(&ubi).unwrap();
+        fs::write(ubi.join("uplay_r2_loader64.dll"), b"dll").unwrap();
+        let (p_ubi, _) = detect_game_platform(&ubi, None, None);
+        assert_eq!(p_ubi, GamePlatform::Ubisoft);
 
         let _ = fs::remove_dir_all(&tmp);
     }

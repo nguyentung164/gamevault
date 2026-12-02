@@ -1,14 +1,22 @@
 use crate::version::{clean_game_name, title_similarity};
 use anyhow::{Context as _, Result, anyhow};
 use chrono::Utc;
+use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 const MIN_STEAM_MATCH_SCORE: f32 = 0.75;
 const MIN_VALID_IMAGE_BYTES: usize = 512;
+
+/// Circuit breaker for `store.steampowered.com` (blocked by some regional ISPs via DNS/TLS).
+/// After 2 consecutive transport/TLS failures, skips StoreSearch for the rest of the session
+/// and routes directly through unblocked CheapShark so batch checks stay fast.
+static STEAM_STORE_NET_FAILS: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Debug, Clone, Default)]
 pub struct SteamArtworkResult {
@@ -36,6 +44,16 @@ struct StoreSearchItem {
     name: String,
     #[serde(default)]
     tiny_image: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheapSharkGame {
+    #[serde(default, rename = "steamAppID")]
+    steam_app_id: Option<String>,
+    #[serde(default)]
+    external: String,
+    #[serde(default)]
+    thumb: Option<String>,
 }
 
 pub fn covers_cache_dir() -> PathBuf {
@@ -68,6 +86,161 @@ fn is_valid_cached_file(path: &Path) -> bool {
         && fs::metadata(path).is_ok_and(|m| m.len() >= MIN_VALID_IMAGE_BYTES as u64)
 }
 
+/// Strip trailing storefront edition / localization words to build cleaner store search terms.
+fn strip_edition_suffixes(term: &str) -> String {
+    static RE_EDITION_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:\s*[:\-–]?\s*\b(?:deluxe|complete|definitive|ultimate|extended|enhanced|gold|platinum|standard|anniversary|remastered|goty|game\s+of\s+the\s+year|director'?s?\s+cut|juggernaut|campaign|viet\s*hoa|việt\s*hóa)\b(?:\s+edition)?)+$",
+        )
+        .unwrap()
+    });
+    RE_EDITION_SUFFIX
+        .replace(term.trim(), "")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '–'))
+        .trim()
+        .to_string()
+}
+
+/// Build ordered search query candidates: `(query_term, is_prefix_fallback)`.
+fn build_search_query_variants(term: &str) -> Vec<(String, bool)> {
+    let mut variants: Vec<(String, bool)> = Vec::new();
+    let trimmed = term.trim();
+    if trimmed.len() < 2 {
+        return variants;
+    }
+    variants.push((trimmed.to_string(), false));
+
+    let stripped = strip_edition_suffixes(trimmed);
+    if stripped.len() >= 2 && !stripped.eq_ignore_ascii_case(trimmed) {
+        variants.push((stripped.clone(), false));
+    }
+
+    let base_for_split = if stripped.len() >= 2 {
+        stripped.as_str()
+    } else {
+        trimmed
+    };
+    let words: Vec<&str> = base_for_split.split_whitespace().collect();
+    // For long folder names with DLC/expansion subtitles (e.g. "ENDLESS Space 2 Re Awakening",
+    // "Sailing Era Edge of the World"), also try shorter prefixes with strict subset validation.
+    if words.len() >= 4 {
+        let p3 = words[..3].join(" ");
+        if p3.len() >= 4 && !variants.iter().any(|(v, _)| v.eq_ignore_ascii_case(&p3)) {
+            variants.push((p3, true));
+        }
+        let p2 = words[..2].join(" ");
+        if p2.len() >= 5 && !variants.iter().any(|(v, _)| v.eq_ignore_ascii_case(&p2)) {
+            variants.push((p2, true));
+        }
+    }
+    variants
+}
+
+fn candidate_is_subset_of_query(full_query: &str, candidate_name: &str) -> bool {
+    let norm = |s: &str| -> Vec<String> {
+        s.replace(['\'', '’', '`'], "")
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty() && !matches!(*t, "the" | "of" | "and" | "a" | "an" | "edition"))
+            .map(String::from)
+            .collect()
+    };
+    let q_tokens = norm(full_query);
+    let c_tokens = norm(candidate_name);
+    if c_tokens.is_empty() {
+        return false;
+    }
+    c_tokens.iter().all(|ct| q_tokens.contains(ct))
+}
+
+async fn fetch_steam_storesearch_items(client: &Client, term: &str) -> Option<Vec<StoreSearchItem>> {
+    if STEAM_STORE_NET_FAILS.load(AtomicOrdering::Relaxed) >= 2 {
+        return None;
+    }
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+        urlencoding::encode(term)
+    );
+    let resp = match client.get(&url).timeout(Duration::from_secs(4)).send().await {
+        Ok(r) => {
+            STEAM_STORE_NET_FAILS.store(0, AtomicOrdering::Relaxed);
+            r
+        }
+        Err(_) => {
+            STEAM_STORE_NET_FAILS.fetch_add(1, AtomicOrdering::Relaxed);
+            return None;
+        }
+    };
+    if !resp.status().is_success() {
+        return None;
+    }
+    let payload: StoreSearchResponse = resp.json().await.ok()?;
+    Some(payload.items)
+}
+
+async fn fetch_cheapshark_steam_items(client: &Client, term: &str) -> Option<Vec<StoreSearchItem>> {
+    let url = format!(
+        "https://www.cheapshark.com/api/1.0/games?title={}&limit=15",
+        urlencoding::encode(term)
+    );
+    let mut resp_opt = None;
+    for attempt in 0..2 {
+        match client.get(&url).timeout(Duration::from_secs(8)).send().await {
+            Ok(r) if r.status().is_success() => {
+                resp_opt = Some(r);
+                break;
+            }
+            Ok(r) if (r.status().as_u16() == 429 || r.status().is_server_error()) && attempt == 0 => {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+            }
+            Err(_) if attempt == 0 => {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            _ => break,
+        }
+    }
+    let resp = resp_opt?;
+    let games: Vec<CheapSharkGame> = resp.json().await.ok()?;
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<StoreSearchItem> = games
+        .into_iter()
+        .filter_map(|g| {
+            let id: u32 = g.steam_app_id?.trim().parse().ok()?;
+            if id == 0 || !seen.insert(id) {
+                return None;
+            }
+            Some(StoreSearchItem {
+                id,
+                name: g.external,
+                tiny_image: g.thumb,
+            })
+        })
+        .collect();
+    Some(items)
+}
+
+async fn query_steam_items_resilient(client: &Client, term: &str) -> Vec<StoreSearchItem> {
+    if STEAM_STORE_NET_FAILS.load(AtomicOrdering::Relaxed) < 2 {
+        let (store_res, cs_res) = tokio::join!(
+            fetch_steam_storesearch_items(client, term),
+            fetch_cheapshark_steam_items(client, term),
+        );
+        let mut combined = store_res.unwrap_or_default();
+        if let Some(cs_items) = cs_res {
+            for item in cs_items {
+                if !combined.iter().any(|existing| existing.id == item.id) {
+                    combined.push(item);
+                }
+            }
+        }
+        combined
+    } else {
+        fetch_cheapshark_steam_items(client, term)
+            .await
+            .unwrap_or_default()
+    }
+}
+
 /// Select the best-matching Steam AppID from store search candidates using `title_similarity`.
 /// Requires high match (`>= 0.75`) so wrong games are never assigned.
 fn pick_best_steam_match(query: &str, items: &[StoreSearchItem]) -> Option<u32> {
@@ -86,28 +259,41 @@ fn pick_best_steam_match(query: &str, items: &[StoreSearchItem]) -> Option<u32> 
     best.map(|(id, _)| id)
 }
 
-/// Query Steam Store public search API to resolve the best matching AppID for a game name.
+/// Query Steam Store + unblocked CheapShark fallback to resolve the best matching AppID for a game name.
 pub async fn resolve_steam_appid(client: &Client, game_name: &str) -> Option<u32> {
     let clean = clean_game_name(game_name);
-    let term = clean.trim();
-    if term.len() < 2 {
+    let variants = build_search_query_variants(&clean);
+    if variants.is_empty() {
         return None;
     }
-    let url = format!(
-        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
-        urlencoding::encode(term)
-    );
-    let resp = client
-        .get(&url)
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+
+    for (variant, is_prefix_fallback) in variants {
+        let items = query_steam_items_resilient(client, &variant).await;
+        if items.is_empty() {
+            continue;
+        }
+        if !is_prefix_fallback {
+            if let Some(id) = pick_best_steam_match(&variant, &items) {
+                return Some(id);
+            }
+        } else {
+            // Prefix fallback: require strict similarity against the prefix AND subset match against full title.
+            let mut best: Option<(u32, f32)> = None;
+            for item in &items {
+                if item.id == 0 || !candidate_is_subset_of_query(&clean, &item.name) {
+                    continue;
+                }
+                let score = title_similarity(&variant, &item.name);
+                if score >= 0.88 && best.is_none_or(|(_, bs)| score > bs) {
+                    best = Some((item.id, score));
+                }
+            }
+            if let Some((id, _)) = best {
+                return Some(id);
+            }
+        }
     }
-    let payload: StoreSearchResponse = resp.json().await.ok()?;
-    pick_best_steam_match(term, &payload.items)
+    None
 }
 
 /// Fetch & cache vertical cover (`{id}_cover.jpg`) and hero banner (`{id}_banner.jpg`) for a game.
@@ -207,27 +393,17 @@ pub async fn search_steam_candidates(
     if trimmed.len() < 2 {
         return Ok(Vec::new());
     }
-    let url = format!(
-        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
-        urlencoding::encode(trimmed)
-    );
-    let resp = client
-        .get(&url)
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await
-        .context("Không kết nối được Steam Store Search")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("Steam Store trả lỗi HTTP {}", resp.status().as_u16()));
+    let items = query_steam_items_resilient(client, trimmed).await;
+    if items.is_empty() {
+        // Distinguish network failure from genuine empty search only if CheapShark also failed.
+        if fetch_cheapshark_steam_items(client, trimmed).await.is_none() {
+            return Err(anyhow!("Không kết nối được nguồn tìm kiếm Steam"));
+        }
     }
-    let payload: StoreSearchResponse = resp
-        .json()
-        .await
-        .context("Dữ liệu Steam Store không hợp lệ")?;
 
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for item in payload.items {
+    for item in items {
         if item.id == 0 || !seen.insert(item.id) {
             continue;
         }

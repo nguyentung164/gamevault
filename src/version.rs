@@ -33,7 +33,7 @@ static RE_YEAR_BRACKET: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RE_TRAILING_SCENE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:[\s._-]+(?:fitgirl|dodi|gog|codex|rune|tenoke|flt|elamigos|portable|repack|goldberg|razor1911|skidrow|plaza|empress|tinyiso|kaos|insaneramzes|p2p|free\s+download|pc\s+game|full\s+version|incl\.?\s*dlcs?|all\s+dlcs?)\b.*)$").unwrap()
+    Regex::new(r"(?i)(?:[\s._-]+(?:fitgirl|dodi|gog|codex|rune|tenoke|flt|elamigos|portable|repack|goldberg|razor1911|skidrow|plaza|empress|tinyiso|kaos|insaneramzes|p2p|free\s+download|pc\s+game|full\s+version|incl\.?\s*dlcs?|all\s+dlcs?|viet\s*hoa|việt\s*hóa)\b.*)$").unwrap()
 });
 
 static RE_VERSION_STRIP: LazyLock<Regex> = LazyLock::new(|| {
@@ -145,6 +145,16 @@ pub fn clean_game_name(raw: &str) -> String {
         s = trimmed.replace('.', " ");
     }
     s = s.replace('_', " ");
+
+    // 3b. Split single-token CamelCase folder names (e.g. "RedDeadRedemption2" -> "Red Dead Redemption 2",
+    //     "ShadowTactics" -> "Shadow Tactics") while preserving names like "inZOI" or all-caps "HUMANKIND".
+    let trimmed_camel = s.trim();
+    if !trimmed_camel.contains(' ')
+        && trimmed_camel.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && trimmed_camel.chars().any(|c| c.is_ascii_lowercase())
+    {
+        s = split_camel_case_name(trimmed_camel);
+    }
 
     // 4. Second pass after separator normalization
     s = RE_VERSION_STRIP.replace_all(&s, " ").into_owned();
@@ -335,20 +345,92 @@ pub fn title_similarity(query: &str, candidate_title: &str) -> f32 {
     f1
 }
 
+fn split_camel_case_name(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if i > 0 {
+            let prev = chars[i - 1];
+            let next = chars.get(i + 1).copied();
+            let boundary_lower_to_upper = prev.is_ascii_lowercase() && ch.is_ascii_uppercase();
+            let boundary_acronym_to_word = prev.is_ascii_uppercase()
+                && ch.is_ascii_uppercase()
+                && next.is_some_and(|n| n.is_ascii_lowercase());
+            let boundary_letter_to_digit = prev.is_ascii_alphabetic() && ch.is_ascii_digit();
+            let boundary_digit_to_upper = prev.is_ascii_digit() && ch.is_ascii_uppercase();
+            if boundary_lower_to_upper
+                || boundary_acronym_to_word
+                || boundary_letter_to_digit
+                || boundary_digit_to_upper
+            {
+                out.push(' ');
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn tokenize(s: &str) -> Vec<String> {
-    const STOP_WORDS: &[&str] = &["the", "of", "and", "a", "an", "edition", "free", "download", "pc"];
+    const STOP_WORDS: &[&str] = &[
+        "the",
+        "of",
+        "and",
+        "a",
+        "an",
+        "edition",
+        "free",
+        "download",
+        "pc",
+        "deluxe",
+        "complete",
+        "definitive",
+        "ultimate",
+        "extended",
+        "enhanced",
+        "directors",
+        "director",
+        "cut",
+        "goty",
+        "juggernaut",
+        "gold",
+        "platinum",
+        "standard",
+        "anniversary",
+        "remastered",
+        "campaign",
+        "game",
+        "year",
+    ];
+    // Strip apostrophes first so "Assassin's" and "Assassins" produce identical tokens.
+    let no_apos = s.replace(['\'', '’', '`'], "");
     let mut out = Vec::new();
-    for part in s.split(|c: char| !c.is_alphanumeric()) {
+    for part in no_apos.split(|c: char| !c.is_alphanumeric()) {
         let p = part.trim();
         if p.is_empty() || STOP_WORDS.contains(&p) {
             continue;
         }
-        let owned = p.to_string();
-        if !out.contains(&owned) {
-            out.push(owned);
+        let normalized = normalize_roman_to_arabic(p);
+        if !out.contains(&normalized) {
+            out.push(normalized);
         }
     }
     out
+}
+
+fn normalize_roman_to_arabic(token: &str) -> String {
+    match token {
+        "ii" => "2".to_string(),
+        "iii" => "3".to_string(),
+        "iv" => "4".to_string(),
+        "v" => "5".to_string(),
+        "vi" => "6".to_string(),
+        "vii" => "7".to_string(),
+        "viii" => "8".to_string(),
+        "ix" => "9".to_string(),
+        "x" => "10".to_string(),
+        other => other.to_string(),
+    }
 }
 
 fn is_roman_numeral(s: &str) -> bool {
@@ -463,5 +545,18 @@ mod tests {
         assert!(same > 0.9);
         assert!(wrong_sequel < same);
         assert!(wrong_subseries < 0.55);
+
+        // Apostrophe, Roman/Arabic, Edition suffix, and CamelCase normalization
+        assert_eq!(clean_game_name("RedDeadRedemption2"), "Red Dead Redemption 2");
+        assert_eq!(clean_game_name("inZOI"), "inZOI");
+        assert_eq!(
+            clean_game_name("Heroes of the Three Kingdoms 8 Viet Hoa"),
+            "Heroes of the Three Kingdoms 8"
+        );
+        assert!(title_similarity("Assassins Creed Mirage", "Assassin's Creed Mirage") > 0.95);
+        assert!(title_similarity("Call of Duty Black Ops 3", "Call of Duty: Black Ops III") > 0.95);
+        assert!(title_similarity("Ghost of Tsushima", "Ghost of Tsushima DIRECTOR'S CUT") > 0.95);
+        assert!(title_similarity("Horizon Forbidden West", "Horizon Forbidden West Complete Edition") > 0.95);
+        assert!(title_similarity("EA Sports FC 27", "EA SPORTS FC™ 27") > 0.95);
     }
 }

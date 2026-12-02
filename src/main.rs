@@ -17,6 +17,7 @@ mod scraper_engine;
 mod steam_art;
 mod steam_news;
 mod storage;
+mod store_updates;
 mod themes;
 mod tray;
 mod ui;

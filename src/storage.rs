@@ -16,6 +16,7 @@ pub fn load_app_data() -> AppData {
         return AppData::default();
     };
     let mut data: AppData = serde_json::from_str(&raw).unwrap_or_default();
+    data.table_prefs.ensure_v2_date_columns();
     // Reset any transient "Checking" state left over from an abrupt exit.
     for game in &mut data.games {
         if matches!(game.status, UpdateStatus::Checking) {

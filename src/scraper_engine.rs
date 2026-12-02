@@ -6,11 +6,13 @@ use crate::version::{
     VersionCompare, compare_versions, extract_version_with_custom, title_similarity,
 };
 use anyhow::{Context, Result, anyhow};
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use regex::Regex;
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Duration;
 use url::Url;
 
@@ -99,11 +101,29 @@ pub fn build_http_client() -> Result<Client> {
 #[derive(Debug, Deserialize)]
 struct WpPost {
     link: String,
+    #[serde(default)]
+    date_gmt: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    modified_gmt: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
     title: WpRendered,
     #[serde(default)]
     content: Option<WpRendered>,
     #[serde(default)]
     excerpt: Option<WpRendered>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedDetailPage {
+    pub post_title: String,
+    pub latest_version: Option<String>,
+    pub download_links: Vec<DownloadLink>,
+    pub web_updated_at: Option<DateTime<Utc>>,
+    pub web_published_at: Option<DateTime<Utc>>,
+    pub detected_steam_appid: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -180,7 +200,7 @@ pub async fn check_game_update(
             let prev_cands = prev_candidates.clone();
             handles.push(tokio::spawn(async move {
                 match fetch_detail_page(&c, &url, matched_site.as_ref()).await {
-                    Ok((post_title, latest_version, download_links)) => Ok(RemoteInfo {
+                    Ok(detail) => Ok(RemoteInfo {
                         site_id: matched_site
                             .as_ref()
                             .map(|s| s.id.clone())
@@ -190,11 +210,14 @@ pub async fn check_game_update(
                             .map(|s| s.name.clone())
                             .unwrap_or_else(|| host_from_url(&url)),
                         page_url: url,
-                        post_title,
-                        latest_version,
-                        download_links,
+                        post_title: detail.post_title,
+                        latest_version: detail.latest_version,
+                        download_links: detail.download_links,
                         checked_at: Utc::now(),
                         candidates: prev_cands,
+                        web_updated_at: detail.web_updated_at,
+                        web_published_at: detail.web_published_at,
+                        detected_steam_appid: detail.detected_steam_appid,
                     }),
                     Err(e) => Err(e.to_string()),
                 }
@@ -292,37 +315,47 @@ pub async fn check_game_update(
 
     // If WordPress API already gave us full post HTML, parse directly without a 2nd HTTP request!
     let detail_result = if let Some(html) = inline_html {
-        Ok(parse_detail_html(
+        Ok(parse_detail_html_full(
             &best.title,
             &html,
             &best.page_url,
             site_ref,
+            None,
         ))
     } else {
         fetch_detail_page(client, &best.page_url, site_ref).await
     };
 
     match detail_result {
-        Ok((post_title, latest_version, download_links)) => {
-            let final_ver = latest_version.or(best.detected_version);
+        Ok(detail) => {
+            let final_ver = detail.latest_version.or(best.detected_version);
             let status = crate::automation::resolve_status_with_ignore(
                 game.effective_version(),
                 final_ver.as_deref(),
                 ignored,
             );
+            let web_published_at = best.published_at.or(detail.web_published_at);
+            let web_updated_at = pick_freshest_web_date(
+                best.modified_at,
+                detail.web_updated_at,
+                web_published_at,
+            );
             let info = RemoteInfo {
                 site_id: best.site_id,
                 site_name: best.site_name,
                 page_url: best.page_url,
-                post_title: if post_title.is_empty() {
+                post_title: if detail.post_title.is_empty() {
                     best.title
                 } else {
-                    post_title
+                    detail.post_title
                 },
                 latest_version: final_ver,
-                download_links,
+                download_links: detail.download_links,
                 checked_at: Utc::now(),
                 candidates: candidates_list,
+                web_updated_at,
+                web_published_at,
+                detected_steam_appid: detail.detected_steam_appid,
             };
             (status, Some(info))
         }
@@ -348,10 +381,15 @@ pub async fn test_site_source(
                 if let Some(html) = inline_html {
                     let (_, v, links) = parse_detail_html(&best.title, html, &best.page_url, Some(site));
                     (v.or_else(|| best.detected_version.clone()), links)
-                } else if let Ok((_, v, links)) =
+                } else if let Ok(detail) =
                     fetch_detail_page(client, &best.page_url, Some(site)).await
                 {
-                    (v.or_else(|| best.detected_version.clone()), links)
+                    (
+                        detail
+                            .latest_version
+                            .or_else(|| best.detected_version.clone()),
+                        detail.download_links,
+                    )
                 } else {
                     (best.detected_version.clone(), Vec::new())
                 }
@@ -399,7 +437,7 @@ async fn search_wordpress_json(
 ) -> Result<Vec<(RemoteCandidate, Option<String>)>> {
     let base = site.base_url.trim().trim_end_matches('/');
     let api_url = format!(
-        "{base}/wp-json/wp/v2/posts?search={}&per_page=8&_fields=link,title,content,excerpt",
+        "{base}/wp-json/wp/v2/posts?search={}&per_page=8&_fields=link,date_gmt,date,modified_gmt,modified,title,content,excerpt",
         urlencoding::encode(query)
     );
 
@@ -429,6 +467,17 @@ async fn search_wordpress_json(
         let title = strip_html_tags(&post.title.rendered);
         let score = title_similarity(query, &title);
         let version = extract_version_with_custom(&title, &site.version_regex);
+        let published_at = post
+            .date_gmt
+            .as_deref()
+            .and_then(parse_web_date)
+            .or_else(|| post.date.as_deref().and_then(parse_web_date));
+        let modified_at = post
+            .modified_gmt
+            .as_deref()
+            .and_then(parse_web_date)
+            .or_else(|| post.modified.as_deref().and_then(parse_web_date))
+            .or(published_at);
         let html = post
             .content
             .map(|c| c.rendered)
@@ -443,6 +492,8 @@ async fn search_wordpress_json(
                 page_url: post.link,
                 score,
                 detected_version: version,
+                published_at,
+                modified_at,
             },
             html,
         ));
@@ -552,6 +603,8 @@ pub fn parse_search_results_html(
         let score = title_similarity(query, &title);
         let version = extract_version_with_custom(&title, &site.version_regex);
 
+        let title_date = extract_inline_date_from_title(&title);
+
         results.push((
             RemoteCandidate {
                 site_id: site.id.clone(),
@@ -560,6 +613,8 @@ pub fn parse_search_results_html(
                 page_url,
                 score,
                 detected_version: version,
+                published_at: title_date,
+                modified_at: title_date,
             },
             None,
         ));
@@ -572,7 +627,7 @@ async fn fetch_detail_page(
     client: &Client,
     page_url: &str,
     site: Option<&SiteSource>,
-) -> Result<(String, Option<String>, Vec<DownloadLink>)> {
+) -> Result<ParsedDetailPage> {
     let resp = client
         .get(page_url)
         .send()
@@ -590,8 +645,20 @@ async fn fetch_detail_page(
         return Err(anyhow!("Lỗi HTTP {}", status.as_u16()));
     }
 
+    let http_last_modified = resp
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_web_date);
+
     let html_body = resp.text().await.context("read detail html")?;
-    Ok(parse_detail_html("", &html_body, page_url, site))
+    Ok(parse_detail_html_full(
+        "",
+        &html_body,
+        page_url,
+        site,
+        http_last_modified,
+    ))
 }
 
 pub fn parse_detail_html(
@@ -600,6 +667,21 @@ pub fn parse_detail_html(
     page_url: &str,
     site: Option<&SiteSource>,
 ) -> (String, Option<String>, Vec<DownloadLink>) {
+    let parsed = parse_detail_html_full(known_title, html_body, page_url, site, None);
+    (
+        parsed.post_title,
+        parsed.latest_version,
+        parsed.download_links,
+    )
+}
+
+pub fn parse_detail_html_full(
+    known_title: &str,
+    html_body: &str,
+    page_url: &str,
+    site: Option<&SiteSource>,
+    http_last_modified: Option<DateTime<Utc>>,
+) -> ParsedDetailPage {
     let doc = Html::parse_document(html_body);
     let base_parsed = Url::parse(page_url).ok();
     let custom_regex = site.map(|s| s.version_regex.as_str()).unwrap_or("");
@@ -829,7 +911,416 @@ pub fn parse_detail_html(
             .then_with(|| a.label.cmp(&b.label))
     });
 
-    (post_title, latest_version, links)
+    // 4. Extract web upload / modified dates from meta tags, JSON-LD, <time>, post-meta, title/body, or Last-Modified
+    let (mut web_updated_at, web_published_at) = extract_html_dates(&doc, &post_title);
+    if web_updated_at.is_none() {
+        web_updated_at = web_published_at.or(http_last_modified);
+    }
+
+    // 5. Extract embedded Steam AppID link (e.g. store.steampowered.com/app/<id>) from the post
+    let detected_steam_appid = extract_steam_appid_from_html(&doc, html_body);
+
+    ParsedDetailPage {
+        post_title,
+        latest_version,
+        download_links: links,
+        web_updated_at,
+        web_published_at,
+        detected_steam_appid,
+    }
+}
+
+fn extract_steam_appid_from_html(doc: &Html, raw_html: &str) -> Option<u32> {
+    static RE_STEAM_APP_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:store\.steampowered\.com|steamdb\.info|steamcommunity\.com)/app/(\d{2,9})\b")
+            .unwrap()
+    });
+
+    // Prefer links inside the main post container to avoid sidebar/related-post links.
+    if let Ok(sel) = Selector::parse(
+        ".post a[href], article a[href], .entry-content a[href], .post-content a[href], main a[href]",
+    ) {
+        for el in doc.select(&sel) {
+            if let Some(href) = el.value().attr("href") {
+                if let Some(cap) = RE_STEAM_APP_URL.captures(href) {
+                    if let Ok(id) = cap[1].parse::<u32>() {
+                        if id > 0 {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: any anchor href or raw HTML text referencing store.steampowered.com/app/<id>
+    if let Ok(sel) = Selector::parse("a[href]") {
+        for el in doc.select(&sel) {
+            if let Some(href) = el.value().attr("href") {
+                if let Some(cap) = RE_STEAM_APP_URL.captures(href) {
+                    if let Ok(id) = cap[1].parse::<u32>() {
+                        if id > 0 {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    RE_STEAM_APP_URL
+        .captures(raw_html)
+        .and_then(|c| c[1].parse::<u32>().ok())
+        .filter(|&id| id > 0)
+}
+
+fn pick_freshest_web_date(
+    api_modified: Option<DateTime<Utc>>,
+    html_updated: Option<DateTime<Utc>>,
+    published: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    match (api_modified, html_updated) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => published,
+    }
+}
+
+/// Parse web/feed/HTML date strings into UTC `DateTime`.
+/// Supports RFC 3339, WordPress GMT timestamps, RFC 2822 / HTTP Last-Modified,
+/// ISO `YYYY-MM-DD`, European `DD.MM.YYYY` / `DD/MM/YYYY`, and English month names.
+pub fn parse_web_date(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return sanity_checked_utc(dt.with_timezone(&Utc));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
+        return sanity_checked_utc(dt.with_timezone(&Utc));
+    }
+    // WordPress `date_gmt` / `modified_gmt` often omits trailing `Z` (e.g. `2026-11-28T07:12:00`).
+    if trimmed.contains('T') && !trimmed.ends_with('Z') && !trimmed.contains('+') {
+        let with_z = format!("{trimmed}Z");
+        if let Ok(dt) = DateTime::parse_from_rfc3339(&with_z) {
+            return sanity_checked_utc(dt.with_timezone(&Utc));
+        }
+    }
+    // Normalize internal whitespace & English ordinal suffixes (e.g. "Nov  21st, 2026" -> "Nov 21, 2026")
+    static RE_ORDINAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\b").unwrap());
+    let collapsed: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let norm = RE_ORDINAL.replace_all(&collapsed, "$1");
+    let norm_ref = norm.as_ref();
+
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(norm_ref, fmt) {
+            return sanity_checked_utc(Utc.from_utc_datetime(&ndt));
+        }
+    }
+    for fmt in [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d.%m.%Y",
+        "%d/%m/%Y",
+        "%d-%m-%Y",
+        "%B %d, %Y",
+        "%b %d, %Y",
+        "%B %e, %Y",
+        "%b %e, %Y",
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%d %B, %Y",
+        "%d %b, %Y",
+        "%e %B %Y",
+        "%e %b %Y",
+        "%e %B, %Y",
+        "%e %b, %Y",
+    ] {
+        if let Ok(nd) = NaiveDate::parse_from_str(norm_ref, fmt) {
+            let ndt = nd.and_hms_opt(12, 0, 0)?;
+            return sanity_checked_utc(Utc.from_utc_datetime(&ndt));
+        }
+    }
+    None
+}
+
+fn sanity_checked_utc(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    use chrono::Datelike as _;
+    let year = dt.year();
+    if (2000..=2100).contains(&year) {
+        Some(dt)
+    } else {
+        None
+    }
+}
+
+fn extract_inline_date_from_title(title: &str) -> Option<DateTime<Utc>> {
+    static RE_PAREN_DMY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\((\d{1,2}[./-]\d{1,2}[./-](?:20\d{2}))\)").unwrap());
+    static RE_PAREN_YMD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\(((?:20\d{2})[./-]\d{1,2}[./-]\d{1,2})\)").unwrap());
+    static RE_TRAIL_DMY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:^|[\s\-–|])(\d{2}[./]\d{2}[./](?:20\d{2}))(?:\s|$|\))").unwrap());
+
+    if let Some(cap) = RE_PAREN_YMD.captures(title) {
+        if let Some(dt) = parse_web_date(&cap[1].replace('.', "-")) {
+            return Some(dt);
+        }
+    }
+    if let Some(cap) = RE_PAREN_DMY.captures(title) {
+        if let Some(dt) = parse_web_date(&cap[1]) {
+            return Some(dt);
+        }
+    }
+    if let Some(cap) = RE_TRAIL_DMY.captures(title) {
+        if let Some(dt) = parse_web_date(&cap[1]) {
+            return Some(dt);
+        }
+    }
+    None
+}
+
+fn extract_labeled_update_date(text: &str) -> Option<DateTime<Utc>> {
+    // Matches upload / update / post timestamps like:
+    // "Posted November 21, 2026", "Posted on Jan 22, 2026",
+    // "Updated to version 18.4 (05.12.2024)", "Updated to v0.8.109 on 15/11/2026",
+    // "Last updated: 2026-11-20", "Uploaded 20 Nov 2026".
+    // Intentionally excludes "Release Date:" (which is the game's original launch date, not web upload date).
+    static RE_LABELED_DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:updated(?:\s+to)?|last\s+updated|re-?uploaded|uploaded(?:\s+on)?|update\s+date|date\s+updated|posted(?:\s+on)?|published(?:\s+on)?|added(?:\s+on)?)\s*[:\-–]?\s*(?:(?:v|ver\.?|version|build|update|patch)\s*[\d.a-z-]+\s*)?(?:on\s+|[\(\[\-–:]\s*)?((?:20\d{2})[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-](?:20\d{2})|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+20\d{2})",
+        )
+        .unwrap()
+    });
+
+    let mut latest: Option<DateTime<Utc>> = None;
+    for cap in RE_LABELED_DATE.captures_iter(text) {
+        if let Some(dt) = parse_web_date(&cap[1]) {
+            if latest.is_none_or(|prev| dt > prev) {
+                latest = Some(dt);
+            }
+        }
+    }
+    latest
+}
+
+fn extract_any_date_in_snippet(text: &str) -> Option<DateTime<Utc>> {
+    static RE_ANY_DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)((?:20\d{2})[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-](?:20\d{2})|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+20\d{2})",
+        )
+        .unwrap()
+    });
+
+    RE_ANY_DATE
+        .captures(text)
+        .and_then(|cap| parse_web_date(&cap[1]))
+}
+
+fn collect_jsonld_dates(
+    val: &serde_json::Value,
+    modified: &mut Option<DateTime<Utc>>,
+    published: &mut Option<DateTime<Utc>>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if modified.is_none() {
+                if let Some(s) = map.get("dateModified").and_then(|v| v.as_str()) {
+                    *modified = parse_web_date(s);
+                }
+            }
+            if published.is_none() {
+                if let Some(s) = map.get("datePublished").and_then(|v| v.as_str()) {
+                    *published = parse_web_date(s);
+                }
+            }
+            for child in map.values() {
+                if child.is_object() || child.is_array() {
+                    collect_jsonld_dates(child, modified, published);
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for child in arr {
+                collect_jsonld_dates(child, modified, published);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_html_dates(
+    doc: &Html,
+    post_title: &str,
+) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let mut modified: Option<DateTime<Utc>> = None;
+    let mut published: Option<DateTime<Utc>> = None;
+
+    // 1. OpenGraph / Article meta tags
+    for sel_str in [
+        r#"meta[property="article:modified_time"]"#,
+        r#"meta[property="og:updated_time"]"#,
+        r#"meta[name="last-modified"]"#,
+    ] {
+        if modified.is_some() {
+            break;
+        }
+        if let Ok(sel) = Selector::parse(sel_str) {
+            for el in doc.select(&sel) {
+                if let Some(dt) = el.value().attr("content").and_then(parse_web_date) {
+                    modified = Some(dt);
+                    break;
+                }
+            }
+        }
+    }
+
+    for sel_str in [
+        r#"meta[property="article:published_time"]"#,
+        r#"meta[name="pubdate"]"#,
+        r#"meta[name="date"]"#,
+    ] {
+        if published.is_some() {
+            break;
+        }
+        if let Ok(sel) = Selector::parse(sel_str) {
+            for el in doc.select(&sel) {
+                if let Some(dt) = el.value().attr("content").and_then(parse_web_date) {
+                    published = Some(dt);
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. JSON-LD structured data (Yoast SEO, RankMath, Schema.org)
+    if modified.is_none() || published.is_none() {
+        if let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) {
+            for el in doc.select(&sel) {
+                let raw: String = el.text().collect();
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                    collect_jsonld_dates(&val, &mut modified, &mut published);
+                }
+            }
+        }
+    }
+
+    // 3. Semantic <time> & common post-date / post-meta selectors
+    if modified.is_none() {
+        for sel_str in ["time.updated[datetime]", "time[itemprop='dateModified'][datetime]"] {
+            if let Ok(sel) = Selector::parse(sel_str) {
+                if let Some(el) = doc.select(&sel).next() {
+                    if let Some(dt) = el.value().attr("datetime").and_then(parse_web_date) {
+                        modified = Some(dt);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if published.is_none() {
+        for sel_str in [
+            "time.published[datetime]",
+            "time.entry-date[datetime]",
+            "time[itemprop='datePublished'][datetime]",
+            "time[datetime]",
+            "time",
+        ] {
+            if let Ok(sel) = Selector::parse(sel_str) {
+                if let Some(el) = doc.select(&sel).next() {
+                    let dt = el
+                        .value()
+                        .attr("datetime")
+                        .and_then(parse_web_date)
+                        .or_else(|| {
+                            let txt: String = el.text().collect::<Vec<_>>().join(" ");
+                            parse_web_date(&txt).or_else(|| extract_any_date_in_snippet(&txt))
+                        });
+                    if let Some(dt) = dt {
+                        published = Some(dt);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3b. Classic WordPress / custom theme post-meta blocks (e.g. SkidrowReloaded `<div class="meta">Posted November 21, 2026 in ...</div>`)
+    if published.is_none() || modified.is_none() {
+        for sel_str in [
+            ".post .meta",
+            ".meta",
+            ".post-meta",
+            ".entry-meta",
+            ".post-date",
+            ".entry-date",
+            ".posted-on",
+            ".meta-date",
+            ".post-info",
+            ".article-meta",
+        ] {
+            if let Ok(sel) = Selector::parse(sel_str) {
+                for el in doc.select(&sel).take(4) {
+                    let txt: String = el.text().collect::<Vec<_>>().join(" ");
+                    let snippet: String = txt.chars().take(240).collect();
+                    if let Some(dt) = extract_labeled_update_date(&snippet)
+                        .or_else(|| extract_any_date_in_snippet(&snippet))
+                    {
+                        if published.is_none() {
+                            published = Some(dt);
+                        }
+                        if modified.is_none_or(|m| dt > m) {
+                            modified = Some(dt);
+                        }
+                        break;
+                    }
+                }
+            }
+            if published.is_some() {
+                break;
+            }
+        }
+    }
+
+    // 4. Inline date inside title (ElAmigos `(18.11.2026)`) or explicit "Posted / Updated: ..." line in article text
+    let title_date = extract_inline_date_from_title(post_title);
+    let body_update_date = if let Ok(body_sel) =
+        Selector::parse(".post, article, .entry-content, .post-content, .entry, main, body")
+    {
+        doc.select(&body_sel).next().and_then(|el| {
+            let text: String = el.text().collect::<Vec<_>>().join(" ");
+            let snippet: String = text.chars().take(5000).collect();
+            extract_labeled_update_date(&snippet)
+        })
+    } else {
+        None
+    };
+
+    if let Some(td) = title_date {
+        if modified.is_none_or(|m| td > m) {
+            modified = Some(td);
+        }
+        if published.is_none() {
+            published = Some(td);
+        }
+    }
+    if let Some(bd) = body_update_date {
+        if modified.is_none_or(|m| bd > m) {
+            modified = Some(bd);
+        }
+    }
+
+    (modified.or(published), published.or(modified))
 }
 
 pub fn compute_update_status(local: Option<&str>, remote: Option<&str>) -> UpdateStatus {
@@ -1008,5 +1499,67 @@ mod tests {
         assert_eq!(links[2].host, "Pixeldrain");
         assert_eq!(links[3].host, "Magnet / Torrent");
         assert!(links[3].is_torrent);
+    }
+
+    #[test]
+    fn extracts_web_upload_dates_from_meta_jsonld_and_inline_text() {
+        let html_meta = r#"
+            <html><head>
+                <meta property="article:published_time" content="2025-05-10T10:00:00+00:00" />
+                <meta property="article:modified_time" content="2026-11-18T14:30:00+00:00" />
+            </head><body><h1>Stellaris v4.5.2</h1></body></html>
+        "#;
+        let parsed = parse_detail_html_full("", html_meta, "https://example.com/stellaris/", None, None);
+        assert_eq!(
+            parsed.web_updated_at.unwrap().format("%Y-%m-%d").to_string(),
+            "2026-11-18"
+        );
+        assert_eq!(
+            parsed.web_published_at.unwrap().format("%Y-%m-%d").to_string(),
+            "2025-05-10"
+        );
+
+        let html_elamigos = r#"
+            <html><body>
+                <h1>Manor Lords v0.8.109 (14.11.2026) ElAmigos</h1>
+                <article><p>Updated to v0.8.109 on 15/11/2026.</p></article>
+            </body></html>
+        "#;
+        let parsed2 = parse_detail_html_full("", html_elamigos, "https://elamigos.site/data/Manor_Lords.html", None, None);
+        assert_eq!(
+            parsed2.web_updated_at.unwrap().format("%Y-%m-%d").to_string(),
+            "2026-11-15"
+        );
+        assert_eq!(
+            parsed2.web_published_at.unwrap().format("%Y-%m-%d").to_string(),
+            "2026-11-14"
+        );
+
+        // SkidrowReloaded classic WordPress theme: no meta/time tags, only `<div class="meta">Posted ...</div>`
+        // + embedded Steam Store link and a Release Date in body that should NOT overwrite upload date.
+        let html_skidrow = r#"
+            <html><body>
+            <div class="post">
+                <h2>Against the Storm v1.11.5-P2P</h2>
+                <div class="meta">
+                    Posted November 21, 2026 in <a href="https://www.skidrowreloaded.com/category/pc-games/">PC GAMES</a>
+                </div>
+                <p>Release Date: 8 Dec, 2023</p>
+                <p><a href="https://store.steampowered.com/app/1336490/Against_the_Storm/">Steam</a></p>
+            </div>
+            </body></html>
+        "#;
+        let parsed3 = parse_detail_html_full(
+            "",
+            html_skidrow,
+            "https://www.skidrowreloaded.com/against-the-storm-v1-11-5-p2p/",
+            None,
+            None,
+        );
+        assert_eq!(
+            parsed3.web_updated_at.unwrap().format("%Y-%m-%d").to_string(),
+            "2026-11-21"
+        );
+        assert_eq!(parsed3.detected_steam_appid, Some(1336490));
     }
 }

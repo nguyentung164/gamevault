@@ -25,12 +25,36 @@ use gpui_kit::component::{
     tag::Tag,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, hsla, img,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla, img,
     prelude::FluentBuilder as _, pulsating_between, px,
 };
 use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub(crate) struct DragTableColumn(pub TableColumn);
+
+pub(crate) struct DragTableColumnGhost {
+    pub label: &'static str,
+}
+
+impl Render for DragTableColumnGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2p5()
+            .py_1()
+            .rounded_lg()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().primary)
+            .shadow_md()
+            .text_xs()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child(self.label)
+    }
+}
 
 impl GameVaultApp {
     #[allow(dead_code)]
@@ -232,6 +256,13 @@ impl GameVaultApp {
         let remote_short = remote_ver.as_deref().map(compact_version_short);
         let is_update = matches!(game.status, UpdateStatus::UpdateAvailable);
         let is_up_to_date = matches!(game.status, UpdateStatus::UpToDate);
+        let web_updated_dt = remote.as_ref().and_then(|r| r.effective_web_date());
+        let web_published_dt = remote.as_ref().and_then(|r| r.web_published_at);
+        let official_update = game.official_update.clone();
+        let platform_badge = game.platform.short_badge();
+        let has_date_meta = web_updated_dt.is_some()
+            || official_update.is_some()
+            || !platform_badge.is_empty();
 
         div()
             .flex()
@@ -362,6 +393,152 @@ impl GameVaultApp {
                             }),
                     ),
             )
+            .when(has_date_meta, |card| {
+                let web_line = web_updated_dt.map(|wdt| {
+                    let main_s = wdt.with_timezone(&Local).format("%d/%m/%Y").to_string();
+                    let pub_extra = web_published_dt
+                        .filter(|p| (wdt.timestamp() - p.timestamp()).abs() > 86_400)
+                        .map(|p| {
+                            format!(
+                                " (đăng gốc {})",
+                                p.with_timezone(&Local).format("%d/%m/%Y")
+                            )
+                        })
+                        .unwrap_or_default();
+                    format!("{main_s}{pub_extra}")
+                });
+                let store_ahead_of_web = match (official_update.as_ref(), web_updated_dt) {
+                    (Some(off), Some(wdt)) => {
+                        off.updated_at.timestamp() > wdt.timestamp() + 3 * 86_400
+                    }
+                    _ => false,
+                };
+
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_lg()
+                        .bg(cx.theme().secondary.opacity(0.65))
+                        .when_some(web_line, |box_el, wtext| {
+                            box_el.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Ngày web đăng"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(cx.theme().foreground)
+                                            .truncate()
+                                            .child(wtext),
+                                    ),
+                            )
+                        })
+                        .when_some(official_update, |box_el, off| {
+                            let off_date = off
+                                .updated_at
+                                .with_timezone(&Local)
+                                .format("%d/%m/%Y")
+                                .to_string();
+                            let store_name = off.store.label();
+                            let ver_suffix = off
+                                .version_label
+                                .as_deref()
+                                .map(|v| format!(" • {}", compact_version_short(v)))
+                                .unwrap_or_default();
+                            let match_suffix = if off.matched_web_version {
+                                " ✓"
+                            } else {
+                                ""
+                            };
+                            let note_opt = off.note_title.clone();
+                            box_el
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("Update gốc ({store_name})")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(if store_ahead_of_web {
+                                                    cx.theme().warning
+                                                } else if off.matched_web_version {
+                                                    cx.theme().success
+                                                } else {
+                                                    cx.theme().foreground
+                                                })
+                                                .truncate()
+                                                .child(format!(
+                                                    "{off_date}{ver_suffix}{match_suffix}"
+                                                )),
+                                        ),
+                                )
+                                .when(store_ahead_of_web, |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().warning)
+                                            .child("Store gốc đã có bản cập nhật mới hơn bản web"),
+                                    )
+                                })
+                                .when_some(note_opt, |el, note| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(note),
+                                    )
+                                })
+                        })
+                        .when(!platform_badge.is_empty() && game.official_update.is_none(), |box_el| {
+                            box_el.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Nền tảng phát hiện"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(cx.theme().foreground)
+                                            .child(game.platform.label()),
+                                    ),
+                            )
+                        }),
+                )
+            })
             .when_some(ignored_version, |el, ver| {
                 el.child(
                     div()
@@ -3017,17 +3194,36 @@ impl GameVaultApp {
                                     .w(px(col_w))
                                     .h_full()
                                     .px_1()
+                                    .rounded_md()
                                     .overflow_hidden()
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.text_color(cx.theme().foreground)
+                                            .bg(cx.theme().list_hover.opacity(0.6))
+                                    })
                                     .when(right_align, |d| d.justify_end())
                                     .when(sort_opt.is_some(), |d| {
                                         let sk = sort_opt.unwrap();
-                                        d.cursor_pointer()
-                                            .rounded_md()
-                                            .hover(|s| s.text_color(cx.theme().foreground))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.click_table_sort_header(sk, cx);
-                                            }))
+                                        d.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.click_table_sort_header(sk, cx);
+                                        }))
                                     })
+                                    .on_drag(DragTableColumn(col), move |drag: &DragTableColumn, _, _, cx| {
+                                        cx.new(|_| DragTableColumnGhost {
+                                            label: drag.0.label(),
+                                        })
+                                    })
+                                    .drag_over::<DragTableColumn>(|style, _, _, cx| {
+                                        style
+                                            .bg(cx.theme().primary.opacity(0.18))
+                                            .border_l_2()
+                                            .border_color(cx.theme().primary)
+                                    })
+                                    .on_drop(cx.listener(
+                                        move |this, drag: &DragTableColumn, _, cx| {
+                                            this.reorder_table_column(drag.0, col, cx);
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .whitespace_nowrap()
@@ -3308,6 +3504,107 @@ impl GameVaultApp {
                         |el| el.text_color(cx.theme().muted_foreground),
                     )
                     .child(remote_ver)
+                    .into_any_element()
+            }
+
+            TableColumn::WebUpdatedAt => {
+                let web_dt = game.remote.as_ref().and_then(|r| r.effective_web_date());
+                let dt_str = web_dt
+                    .map(|dt| dt.with_timezone(&Local).format("%d/%m/%Y").to_string())
+                    .unwrap_or_else(|| "—".to_string());
+                let newer_than_install = match (web_dt, game.installed_at) {
+                    (Some(w), Some(inst)) => w.timestamp() > inst.timestamp() + 86_400,
+                    _ => false,
+                };
+                div()
+                    .w(px(cell_w))
+                    .pr_2()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .text_xs()
+                    .truncate()
+                    .when(newer_than_install, |el| {
+                        el.font_medium().text_color(cx.theme().info)
+                    })
+                    .when(!newer_than_install, |el| {
+                        el.text_color(cx.theme().muted_foreground)
+                    })
+                    .child(dt_str)
+                    .into_any_element()
+            }
+
+            TableColumn::OfficialUpdatedAt => {
+                let Some(off) = game.official_update.as_ref() else {
+                    return div()
+                        .w(px(cell_w))
+                        .pr_2()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("—")
+                        .into_any_element();
+                };
+                let dt_str = off
+                    .updated_at
+                    .with_timezone(&Local)
+                    .format("%d/%m/%Y")
+                    .to_string();
+                let store_badge = off.store.short_badge();
+                let web_dt = game.remote.as_ref().and_then(|r| r.effective_web_date());
+                let store_ahead_of_web = web_dt
+                    .is_some_and(|w| off.updated_at.timestamp() > w.timestamp() + 3 * 86_400);
+
+                let (badge_bg, badge_fg) = if off.matched_web_version {
+                    (cx.theme().success.opacity(0.16), cx.theme().success)
+                } else if store_ahead_of_web {
+                    (cx.theme().warning.opacity(0.16), cx.theme().warning)
+                } else {
+                    (cx.theme().secondary, cx.theme().muted_foreground)
+                };
+
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .w(px(cell_w))
+                    .pr_2()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .when(store_ahead_of_web, |el| {
+                                el.font_medium().text_color(cx.theme().warning)
+                            })
+                            .when(!store_ahead_of_web && off.matched_web_version, |el| {
+                                el.font_medium().text_color(cx.theme().foreground)
+                            })
+                            .when(!store_ahead_of_web && !off.matched_web_version, |el| {
+                                el.text_color(cx.theme().muted_foreground)
+                            })
+                            .child(dt_str),
+                    )
+                    .when(!store_badge.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(badge_bg)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(badge_fg)
+                                .child(if off.matched_web_version {
+                                    format!("{store_badge} ✓")
+                                } else {
+                                    store_badge.to_string()
+                                }),
+                        )
+                    })
                     .into_any_element()
             }
 

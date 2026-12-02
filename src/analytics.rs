@@ -479,6 +479,9 @@ mod tests {
             update_history: Vec::new(),
             save_path: None,
             tags: Vec::new(),
+            platform: crate::models::GamePlatform::Unknown,
+            gog_product_id: None,
+            official_update: None,
         }
     }
 
@@ -547,6 +550,9 @@ mod tests {
                     download_links: Vec::new(),
                     checked_at: base_time,
                     candidates: Vec::new(),
+                    web_updated_at: None,
+                    web_published_at: None,
+                    detected_steam_appid: None,
                 });
             }
             // Add 2 history entries to first 7 games => 14 total events, capped at 12 newest.

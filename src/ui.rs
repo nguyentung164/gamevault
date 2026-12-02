@@ -1016,7 +1016,11 @@ impl GameVaultApp {
             self.data.sort_by = sort_by;
             self.data.sort_dir = match sort_by {
                 SortBy::Alphabet => SortDirection::Asc,
-                SortBy::Size | SortBy::InstallDate | SortBy::Playtime => SortDirection::Desc,
+                SortBy::Size
+                | SortBy::InstallDate
+                | SortBy::Playtime
+                | SortBy::WebUpdatedAt
+                | SortBy::OfficialUpdatedAt => SortDirection::Desc,
             };
         }
         self.persist();
@@ -1613,10 +1617,10 @@ impl GameVaultApp {
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
-            let (status, remote) = cx
+            let (status, remote, store_res) = cx
                 .background_executor()
                 .spawn(async move {
-                    rt.block_on(scraper_engine::check_game_update(
+                    rt.block_on(crate::store_updates::check_game_with_store_updates(
                         &client,
                         &game_clone,
                         &sites,
@@ -1634,6 +1638,20 @@ impl GameVaultApp {
                             }
                         }
                         g.remote = Some(r);
+                    }
+                    if let Some(off) = store_res.official_update {
+                        g.official_update = Some(off);
+                    }
+                    if g.steam_appid.is_none() && store_res.resolved_steam_appid.is_some() {
+                        g.steam_appid = store_res.resolved_steam_appid;
+                    }
+                    if let Some(new_gog_id) = store_res.resolved_gog_id {
+                        g.gog_product_id = Some(new_gog_id);
+                    }
+                    if g.platform == crate::models::GamePlatform::Unknown {
+                        if let Some(p) = store_res.detected_platform {
+                            g.platform = p;
+                        }
                     }
                     let name = g.display_name().to_string();
                     match &status {
@@ -1740,8 +1758,13 @@ impl GameVaultApp {
         let client = self.http_client.clone();
         let rt = self.runtime.clone();
 
-        let (tx, rx) =
-            std::sync::mpsc::channel::<(String, String, UpdateStatus, Option<crate::models::RemoteInfo>)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(
+            String,
+            String,
+            UpdateStatus,
+            Option<crate::models::RemoteInfo>,
+            crate::store_updates::StoreUpdateLookupResult,
+        )>();
         let rx = Arc::new(Mutex::new(rx));
 
         // Producer runs concurrent checks on Tokio and streams each finished game immediately
@@ -1759,9 +1782,10 @@ impl GameVaultApp {
                             let _permit = permit_sem.acquire_owned().await;
                             let id = g.id.clone();
                             let name = g.display_name().to_string();
-                            let (status, remote) =
-                                scraper_engine::check_game_update(&c, &g, &sites).await;
-                            let _ = tx_one.send((id, name, status, remote));
+                            let (status, remote, store_res) =
+                                crate::store_updates::check_game_with_store_updates(&c, &g, &sites)
+                                    .await;
+                            let _ = tx_one.send((id, name, status, remote, store_res));
                         }));
                     }
                     drop(tx);
@@ -1784,7 +1808,7 @@ impl GameVaultApp {
                     .spawn(async move { rx_clone.lock().ok()?.recv().ok() })
                     .await;
 
-                let Some((id, name, status, remote)) = next_item else {
+                let Some((id, name, status, remote, store_res)) = next_item else {
                     break;
                 };
                 done += 1;
@@ -1802,6 +1826,20 @@ impl GameVaultApp {
                                 }
                             }
                             g.remote = Some(r);
+                        }
+                        if let Some(off) = store_res.official_update {
+                            g.official_update = Some(off);
+                        }
+                        if g.steam_appid.is_none() && store_res.resolved_steam_appid.is_some() {
+                            g.steam_appid = store_res.resolved_steam_appid;
+                        }
+                        if let Some(new_gog_id) = store_res.resolved_gog_id {
+                            g.gog_product_id = Some(new_gog_id);
+                        }
+                        if g.platform == crate::models::GamePlatform::Unknown {
+                            if let Some(p) = store_res.detected_platform {
+                                g.platform = p;
+                            }
                         }
                     }
                     app.check_progress = Some((done, total, name));

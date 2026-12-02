@@ -1100,6 +1100,9 @@ mod tests {
             update_history: Vec::new(),
             save_path: None,
             tags: Vec::new(),
+            platform: crate::models::GamePlatform::Unknown,
+            gog_product_id: None,
+            official_update: None,
         }
     }
 
