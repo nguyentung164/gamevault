@@ -19,6 +19,7 @@ use crate::steam_art::{self, SteamSearchCandidate};
 use crate::steam_news::PatchNoteItem;
 use crate::storage;
 use crate::tray::TrayController;
+use crate::ui_uninstaller::UninstallModalState;
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
@@ -287,6 +288,11 @@ pub struct GameVaultApp {
     pub app_update_state: AppUpdateUiState,
     pub app_update_modal_open: bool,
     pub app_update_notes_scroll: ScrollHandle,
+
+    // Deep Uninstaller visual modal & queue state
+    pub uninstall_modal: Option<UninstallModalState>,
+    pub uninstall_scroll: ScrollHandle,
+    pub uninstall_queue: Vec<String>,
 
     // Dedicated Vietnamese Localization (Việt hóa) Finder & Library Scanner state
     pub viethoa_sub_tab: VietHoaSubTab,
@@ -592,6 +598,9 @@ impl GameVaultApp {
             app_update_state: AppUpdateUiState::Idle,
             app_update_modal_open: false,
             app_update_notes_scroll: ScrollHandle::new(),
+            uninstall_modal: None,
+            uninstall_scroll: ScrollHandle::new(),
+            uninstall_queue: Vec::new(),
             viethoa_sub_tab: VietHoaSubTab::Search,
             viethoa_search_input,
             viethoa_search_report: None,
@@ -2380,6 +2389,9 @@ impl Render for GameVaultApp {
                 el.child(modal)
             })
             .when_some(self.render_app_update_modal(window, cx), |el, modal| {
+                el.child(modal)
+            })
+            .when_some(self.render_uninstall_modal(window, cx), |el, modal| {
                 el.child(modal)
             })
     }

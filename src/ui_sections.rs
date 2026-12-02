@@ -2985,6 +2985,19 @@ impl GameVaultApp {
                                                             },
                                                         ))
                                                     }),
+                                            )
+                                            .child(
+                                                Button::new("bulk-deep-uninstall")
+                                                    .danger()
+                                                    .xsmall()
+                                                    .icon(IconName::Delete)
+                                                    .label("Gỡ sâu...")
+                                                    .tooltip(
+                                                        "Quét & gỡ cài đặt sâu lần lượt các game đã chọn (kèm AppData, Save, Shortcut, Registry)",
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_bulk_deep_uninstall(window, cx);
+                                                    })),
                                             ),
                                     ),
                             )
@@ -4532,7 +4545,28 @@ impl GameVaultApp {
                                                             );
                                                         },
                                                     )),
-                                            ),
+                                            )
+                                            .child({
+                                                let game_id_uninst = game.id.clone();
+                                                Button::new("insp-deep-uninstall-top")
+                                                    .danger()
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Delete)
+                                                    .label("Gỡ sâu")
+                                                    .tooltip(
+                                                        "Gỡ cài đặt sâu: dọn thư mục game, AppData, Save, Shortcut & Registry",
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_deep_uninstall(
+                                                                game_id_uninst.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            }),
                                     )
                                     .when_some(steam_appid, |el, appid| {
                                         let steam_url =
@@ -6252,6 +6286,7 @@ pub fn build_game_context_menu(
     let id_fav = game.id.clone();
     let id_track = game.id.clone();
     let id_bulk = game.id.clone();
+    let id_deep_uninstall = game.id.clone();
     let id_trash = game.id.clone();
     let folder = game.path.to_string_lossy().to_string();
     let has_exe = game.executable.is_some();
@@ -6273,6 +6308,7 @@ pub fn build_game_context_menu(
     let e6 = entity.clone();
     let e7 = entity.clone();
     let e8 = entity.clone();
+    let e9a = entity.clone();
     let e9 = entity;
 
     menu.item(
@@ -6382,8 +6418,17 @@ pub fn build_game_context_menu(
     )
     .separator()
     .item(
-        PopupMenuItem::new("Xóa game vào Thùng rác (Recycle Bin)")
+        PopupMenuItem::new("Gỡ cài đặt sâu (Clean toàn bộ)...")
             .icon(IconName::Delete)
+            .on_click(move |_, window, cx| {
+                e9a.update(cx, |this, cx| {
+                    this.open_deep_uninstall(id_deep_uninstall.clone(), window, cx);
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::new("Xóa game vào Thùng rác (Recycle Bin)")
+            .icon(IconName::Inbox)
             .on_click(move |_, window, cx| {
                 e9.update(cx, |this, cx| {
                     this.recycle_game_to_trash(id_trash.clone(), window, cx);

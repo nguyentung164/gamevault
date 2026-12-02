@@ -25,7 +25,9 @@ mod ui_dashboard;
 mod ui_inspector_tabs;
 mod ui_overlays;
 mod ui_sections;
+mod ui_uninstaller;
 mod ui_viethoa;
+mod uninstaller;
 mod version;
 mod viethoa;
 

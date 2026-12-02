@@ -13,6 +13,10 @@ use crate::scraper_engine;
 use crate::steam_news;
 use crate::themes;
 use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp, InspectorTab};
+use crate::ui_uninstaller::UninstallModalState;
+use crate::uninstaller::{
+    self, DeleteMode, UninstallOptions, UninstallProgress, UninstallReport, UninstallStage,
+};
 use chrono::Utc;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{Context, Window};
@@ -100,6 +104,10 @@ impl GameVaultApp {
         self.steam_picker_game_id = None;
         if !matches!(self.app_update_state, AppUpdateUiState::Installing { .. }) {
             self.app_update_modal_open = false;
+        }
+        if !matches!(self.uninstall_modal, Some(UninstallModalState::Executing { .. })) {
+            self.uninstall_modal = None;
+            self.uninstall_queue.clear();
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -1036,6 +1044,310 @@ impl GameVaultApp {
                     );
                 }
             });
+        })
+        .detach();
+    }
+
+    // ── Deep Uninstaller (Full System & Leftover Cleanup) ───────────────────
+    pub fn open_deep_uninstall(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.uninstall_modal,
+            Some(UninstallModalState::Executing { .. })
+        ) {
+            window.push_notification(
+                Notification::warning("Đang có một tiến trình gỡ game khác đang chạy"),
+                cx,
+            );
+            return;
+        }
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+
+        let game_name = game.display_name().to_string();
+        let game_path = game.path.clone();
+        let game_cover = game.cover_path.clone().or_else(|| game.icon_path.clone());
+        let expected_id = game.id.clone();
+
+        self.command_palette_open = false;
+        self.quick_version_game_id = None;
+        self.steam_picker_game_id = None;
+        self.uninstall_modal = Some(UninstallModalState::Scanning {
+            game_id: expected_id.clone(),
+            game_name: game_name.clone(),
+            game_path: game_path.clone(),
+            cover_path: game_cover.clone(),
+        });
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = cx
+                .background_executor()
+                .spawn(async move { uninstaller::scan_deep_uninstall(&game) })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                // Only transition if user didn't cancel while scanning
+                let still_scanning_same = matches!(
+                    &app.uninstall_modal,
+                    Some(UninstallModalState::Scanning { game_id, .. }) if game_id == &expected_id
+                );
+                if !still_scanning_same {
+                    return;
+                }
+                let selected_ids = plan.default_selected_ids();
+                let has_saves = plan.has_save_items();
+                let has_reg = plan.has_registry_items();
+                let has_native = plan.native_uninstaller.is_some();
+                let has_running = !plan.running_processes.is_empty();
+
+                app.uninstall_modal = Some(UninstallModalState::Review {
+                    plan: Box::new(plan),
+                    cover_path: game_cover,
+                    selected_ids,
+                    active_category_filter: None,
+                    delete_mode: DeleteMode::Permanent,
+                    run_native_uninstaller: has_native,
+                    backup_saves: has_saves,
+                    backup_registry: has_reg,
+                    kill_processes: has_running,
+                    remove_from_library: true,
+                    confirm_armed: false,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_bulk_deep_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_bulk_ids.is_empty() {
+            return;
+        }
+        // Preserve visible game ordering for deterministic queue
+        let mut queue: Vec<String> = self
+            .data
+            .games
+            .iter()
+            .filter(|g| self.selected_bulk_ids.contains(&g.id))
+            .map(|g| g.id.clone())
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        let first = queue.remove(0);
+        self.uninstall_queue = queue;
+        self.open_deep_uninstall(first, window, cx);
+    }
+
+    pub fn close_deep_uninstall_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.uninstall_modal,
+            Some(UninstallModalState::Executing { .. })
+        ) {
+            return;
+        }
+        self.uninstall_modal = None;
+        self.uninstall_queue.clear();
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn continue_next_queued_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !self.uninstall_queue.is_empty() {
+            let next_id = self.uninstall_queue.remove(0);
+            if self.data.games.iter().any(|g| g.id == next_id) {
+                self.open_deep_uninstall(next_id, window, cx);
+                return;
+            }
+        }
+        self.close_deep_uninstall_modal(window, cx);
+    }
+
+    pub fn execute_deep_uninstall_now(
+        &mut self,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(UninstallModalState::Review {
+            plan,
+            cover_path,
+            selected_ids,
+            delete_mode,
+            run_native_uninstaller,
+            backup_saves,
+            backup_registry,
+            kill_processes,
+            remove_from_library,
+            ..
+        }) = self.uninstall_modal.clone()
+        else {
+            return;
+        };
+
+        if selected_ids.is_empty() && !remove_from_library {
+            window.push_notification(
+                Notification::warning("Hãy chọn ít nhất một mục để gỡ cài đặt"),
+                cx,
+            );
+            return;
+        }
+
+        let game_id = plan.game_id.clone();
+        let game_name = plan.game_name.clone();
+        let total_items = selected_ids.len();
+
+        let options = UninstallOptions {
+            selected_item_ids: selected_ids,
+            delete_mode,
+            run_native_uninstaller,
+            backup_saves_before_delete: backup_saves,
+            backup_registry_before_delete: backup_registry,
+            kill_running_processes: kill_processes,
+            remove_from_library,
+            dry_run,
+        };
+
+        self.uninstall_modal = Some(UninstallModalState::Executing {
+            game_name: game_name.clone(),
+            cover_path: cover_path.clone(),
+            progress: UninstallProgress {
+                stage: UninstallStage::CleaningItem {
+                    index: 0,
+                    total: total_items,
+                    label: if dry_run {
+                        "Đang chạy mô phỏng (Dry-run)...".to_string()
+                    } else {
+                        "Đang khởi tạo tiến trình gỡ sâu...".to_string()
+                    },
+                    category: uninstaller::UninstallCategory::GameDirectory,
+                },
+                completed_items: 0,
+                total_items,
+                freed_bytes: 0,
+                percent: 2.0,
+                log_line: None,
+            },
+            logs: vec![if dry_run {
+                format!("[DRY-RUN] Mô phỏng gỡ sâu \"{game_name}\" ({total_items} mục)...")
+            } else {
+                format!("Bắt đầu gỡ sâu \"{game_name}\" ({total_items} mục)...")
+            }],
+            delete_mode,
+        });
+        cx.notify();
+
+        let (tx, rx) =
+            std::sync::mpsc::channel::<Result<UninstallProgress, UninstallReport>>();
+        let rx = Arc::new(Mutex::new(rx));
+
+        let plan_for_worker = (*plan).clone();
+        cx.background_executor()
+            .spawn(async move {
+                let tx_prog = tx.clone();
+                let report =
+                    uninstaller::execute_deep_uninstall(&plan_for_worker, &options, move |p| {
+                        let _ = tx_prog.send(Ok(p));
+                    });
+                let _ = tx.send(Err(report));
+            })
+            .detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let rx_clone = rx.clone();
+                let msg = cx
+                    .background_executor()
+                    .spawn(async move { rx_clone.lock().ok()?.recv().ok() })
+                    .await;
+                let Some(ev) = msg else {
+                    break;
+                };
+                match ev {
+                    Ok(prog) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(UninstallModalState::Executing {
+                                progress,
+                                logs,
+                                ..
+                            }) = &mut app.uninstall_modal
+                            {
+                                if let Some(ref line) = prog.log_line {
+                                    logs.push(line.clone());
+                                    if logs.len() > 200 {
+                                        let drop_n = logs.len() - 200;
+                                        logs.drain(0..drop_n);
+                                    }
+                                }
+                                *progress = prog;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(report) => {
+                        let _ = this.update_in(cx, |app, window, cx| {
+                            let final_logs = match &app.uninstall_modal {
+                                Some(UninstallModalState::Executing { logs, .. }) => logs.clone(),
+                                _ => Vec::new(),
+                            };
+
+                            // Remove uninstalled game from library ONLY on real execution (never dry-run)
+                            if remove_from_library && !report.dry_run {
+                                app.data.games.retain(|g| g.id != game_id);
+                                app.selected_bulk_ids.remove(&game_id);
+                                app.pcgw_cache.remove(&game_id);
+                                app.viethoa_game_cache.remove(&game_id);
+                                if app.selected_game_id.as_deref() == Some(game_id.as_str()) {
+                                    app.selected_game_id =
+                                        app.data.games.first().map(|g| g.id.clone());
+                                    app.save_backups.clear();
+                                }
+                                app.refresh_drive_stats();
+                                app.persist();
+                            }
+
+                            let notif = if report.dry_run {
+                                Notification::info(format!(
+                                    "[Dry-run] Mô phỏng \"{}\" xong: sẽ dọn {} mục ({}) — chưa có file nào bị xóa",
+                                    report.game_name,
+                                    report.deleted_count,
+                                    format_bytes(report.freed_bytes),
+                                ))
+                            } else if report.failed_count == 0 {
+                                Notification::success(format!(
+                                    "Đã gỡ sạch \"{}\" — dọn {} mục, giải phóng {}!",
+                                    report.game_name,
+                                    report.deleted_count,
+                                    format_bytes(report.freed_bytes),
+                                ))
+                            } else {
+                                Notification::warning(format!(
+                                    "Đã gỡ \"{}\" ({} mục sạch, {} mục lỗi — giải phóng {})",
+                                    report.game_name,
+                                    report.deleted_count,
+                                    report.failed_count,
+                                    format_bytes(report.freed_bytes),
+                                ))
+                            };
+                            window.push_notification(notif, cx);
+
+                            app.uninstall_modal = Some(UninstallModalState::Completed {
+                                report: Box::new(report),
+                                logs: final_logs,
+                                delete_mode,
+                            });
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
         })
         .detach();
     }

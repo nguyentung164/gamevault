@@ -2686,6 +2686,7 @@ impl GameVaultApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let gid_recycle = game.id.clone();
+        let gid_deep_uninstall = game.id.clone();
 
         div()
             .flex()
@@ -2701,21 +2702,35 @@ impl GameVaultApp {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
+                    .gap_2()
                     .pt_1()
                     .child(
                         Button::new("insp-recycle-game-folder")
-                            .danger()
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Delete)
-                            .label("Xóa game vào Thùng rác")
+                            .icon(IconName::Inbox)
+                            .label("Đưa vào Thùng rác")
                             .tooltip(
-                                "Chuyển toàn bộ thư mục game vào Thùng rác Windows (có thể khôi phục lại)",
+                                "Chỉ chuyển thư mục game vào Thùng rác Windows (có thể khôi phục lại)",
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.recycle_game_to_trash(gid_recycle.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("insp-deep-uninstall-game")
+                            .danger()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .label("Gỡ cài đặt sâu...")
+                            .tooltip(
+                                "Quét & xóa sạch toàn bộ: thư mục game, Save, AppData, Shortcut, Registry & cache GameVault",
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_deep_uninstall(gid_deep_uninstall.clone(), window, cx);
                             })),
                     ),
             )
