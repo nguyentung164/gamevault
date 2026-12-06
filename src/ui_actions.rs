@@ -2932,4 +2932,1007 @@ impl GameVaultApp {
         })
         .detach();
     }
+
+    // ── Việt Hóa Tech Lab, Unity Auto-Translator, AI/Sub Translator & Patch Rollback ──
+
+    pub fn open_viethoa_tech_for_game(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_tab = ActiveTab::VietHoa;
+        self.viethoa_sub_tab = crate::ui::VietHoaSubTab::TechLab;
+        self.viethoa_tech_selected_game_id = Some(game_id.clone());
+        self.refresh_patches_for_game(&game_id);
+
+        if self.viethoa_tech_report.is_none() && !self.is_scanning_viethoa_tech {
+            self.scan_library_viethoa_tech(window, cx);
+        } else {
+            self.analyze_single_game_tech(game_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn scan_library_viethoa_tech(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_scanning_viethoa_tech {
+            return;
+        }
+        if self.data.games.is_empty() {
+            window.push_notification(
+                Notification::warning("Chưa có game nào trong thư viện để phân tích công nghệ"),
+                cx,
+            );
+            return;
+        }
+
+        self.is_scanning_viethoa_tech = true;
+        self.viethoa_sub_tab = crate::ui::VietHoaSubTab::TechLab;
+        cx.notify();
+
+        let games_snapshot = self.data.games.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { crate::viethoa_tech::scan_library_tech(&games_snapshot) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.is_scanning_viethoa_tech = false;
+                for p in &report.profiles {
+                    app.viethoa_tech_cache.insert(p.game_id.clone(), p.clone());
+                }
+                let picked_id = app
+                    .viethoa_tech_selected_game_id
+                    .clone()
+                    .filter(|gid| app.viethoa_tech_cache.contains_key(gid))
+                    .or_else(|| report.profiles.first().map(|p| p.game_id.clone()));
+
+                let summary = format!(
+                    "Đã phân tích {} game: {} tự dịch trực tiếp, {} Unity Auto-VH, {} cần tool ngoài",
+                    report.scanned_games,
+                    report.direct_count,
+                    report.auto_translate_count,
+                    report.tool_required_count
+                );
+                app.viethoa_tech_report = Some(report);
+                if let Some(gid) = picked_id {
+                    app.select_viethoa_tech_game(gid, cx);
+                }
+                app.show_toast(crate::ui::ToastTone::Success, summary, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn analyze_single_game_tech(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let prof = cx
+                .background_executor()
+                .spawn(async move { crate::viethoa_tech::analyze_game_tech(&game) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let gid = prof.game_id.clone();
+                app.viethoa_tech_cache.insert(gid.clone(), prof.clone());
+                if let Some(rep) = &mut app.viethoa_tech_report {
+                    if let Some(slot) = rep.profiles.iter_mut().find(|p| p.game_id == gid) {
+                        *slot = prof.clone();
+                    } else {
+                        rep.profiles.push(prof.clone());
+                        rep.scanned_games = rep.profiles.len();
+                    }
+                    rep.direct_count = rep
+                        .profiles
+                        .iter()
+                        .filter(|p| {
+                            p.feasibility == crate::viethoa_tech::FeasibilityLevel::DirectTranslatable
+                        })
+                        .count();
+                    rep.auto_translate_count = rep
+                        .profiles
+                        .iter()
+                        .filter(|p| {
+                            p.feasibility == crate::viethoa_tech::FeasibilityLevel::AutoTranslateReady
+                        })
+                        .count();
+                    rep.tool_required_count = rep
+                        .profiles
+                        .iter()
+                        .filter(|p| {
+                            p.feasibility == crate::viethoa_tech::FeasibilityLevel::ToolRequired
+                        })
+                        .count();
+                    rep.protected_count = rep
+                        .profiles
+                        .iter()
+                        .filter(|p| {
+                            p.feasibility == crate::viethoa_tech::FeasibilityLevel::ProtectedOrHard
+                        })
+                        .count();
+                }
+                app.select_viethoa_tech_game(gid, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_viethoa_tech_game(&mut self, game_id: String, cx: &mut Context<Self>) {
+        self.viethoa_tech_selected_game_id = Some(game_id.clone());
+        self.web_prompt_session = None;
+        self.viethoa_selected_files.clear();
+        if let Some(prof) = self.viethoa_tech_cache.get(&game_id) {
+            if let Some(first_file) = prof.translatable_files.first() {
+                self.viethoa_selected_files.insert(first_file.path.clone());
+            }
+        }
+        self.refresh_patches_for_game(&game_id);
+        cx.notify();
+    }
+
+    fn refresh_patches_for_game(&mut self, game_id: &str) {
+        let list = crate::viethoa_patch::list_game_patches(game_id);
+        if list.is_empty() {
+            self.viethoa_managed_patch_game_ids.remove(game_id);
+        } else {
+            self.viethoa_managed_patch_game_ids
+                .insert(game_id.to_string());
+        }
+        self.viethoa_game_patches.insert(game_id.to_string(), list);
+    }
+
+    pub fn install_unity_autotranslator_for_game(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_installing_unity_auto {
+            return;
+        }
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+        let Some(prof) = self.viethoa_tech_cache.get(&game_id).cloned() else {
+            return;
+        };
+
+        self.is_installing_unity_auto = true;
+        self.unity_auto_status = Some("Đang chuẩn bị cài BepInEx + XUnity.AutoTranslator...".into());
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+        let endpoint = self.unity_auto_endpoint;
+        let source_lang = self.data.viethoa_ai_config.source_lang.clone();
+        let bridge_port = self.data.viethoa_ai_config.bridge_port;
+
+        let (tx, rx) = std::sync::mpsc::channel::<
+            Result<String, Result<crate::viethoa_patch::InstalledPatchRecord, String>>,
+        >();
+        let rx = Arc::new(Mutex::new(rx));
+
+        let tx_prog = tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let res = rt.block_on(crate::viethoa_unity::install_unity_autotranslator(
+                    &client,
+                    &game,
+                    &prof,
+                    endpoint,
+                    &source_lang,
+                    bridge_port,
+                    move |msg| {
+                        let _ = tx_prog.send(Ok(msg));
+                    },
+                ));
+                let _ = tx.send(Err(res.map_err(|e| e.to_string())));
+            })
+            .detach();
+
+        let gid_done = game_id;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let rx_c = rx.clone();
+                let msg = cx
+                    .background_executor()
+                    .spawn(async move { rx_c.lock().ok()?.recv().ok() })
+                    .await;
+                let Some(item) = msg else {
+                    break;
+                };
+                match item {
+                    Ok(status) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.unity_auto_status = Some(status);
+                            cx.notify();
+                        });
+                    }
+                    Err(outcome) => {
+                        let gid_c = gid_done.clone();
+                        let _ = this.update_in(cx, |app, window, cx| {
+                            app.is_installing_unity_auto = false;
+                            match outcome {
+                                Ok(rec) => {
+                                    app.unity_auto_status = Some(format!(
+                                        "Đã cài thành công ({} file) — có thể gỡ sạch 1-click ở mục Quản lý Patch!",
+                                        rec.total_touched()
+                                    ));
+                                    app.refresh_patches_for_game(&gid_c);
+                                    app.mark_game_as_viethoa_silent(&gid_c);
+                                    app.analyze_single_game_tech(gid_c, window, cx);
+                                    window.push_notification(
+                                        Notification::success(
+                                            "Đã cài đặt Unity Auto-Translator (BepInEx + XUnity) thành công!",
+                                        ),
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    app.unity_auto_status = Some(format!("Lỗi: {err}"));
+                                    window.push_notification(
+                                        Notification::error(format!(
+                                            "Cài Unity Auto-Translator thất bại: {err}"
+                                        )),
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn update_unity_autotranslator_config_for_game(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id) else {
+            return;
+        };
+        let has_tmp = self
+            .viethoa_tech_cache
+            .get(&game_id)
+            .map(|p| p.has_textmeshpro)
+            .unwrap_or(false);
+        match crate::viethoa_unity::update_xunity_config(
+            &game.path,
+            self.unity_auto_endpoint,
+            &self.data.viethoa_ai_config.source_lang,
+            self.data.viethoa_ai_config.bridge_port,
+            has_tmp,
+        ) {
+            Ok(p) => {
+                window.push_notification(
+                    Notification::success(format!(
+                        "Đã cập nhật cấu hình {} tại {}",
+                        self.unity_auto_endpoint.label(),
+                        p.display()
+                    )),
+                    cx,
+                );
+            }
+            Err(e) => {
+                window.push_notification(
+                    Notification::error(format!("Lỗi cập nhật config XUnity: {e}")),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn run_direct_translation_for_game(
+        &mut self,
+        game_id: String,
+        max_entries_limit: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_translating_files {
+            return;
+        }
+        self.capture_ai_inputs_into_config(cx);
+
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+        let Some(prof) = self.viethoa_tech_cache.get(&game_id) else {
+            return;
+        };
+
+        let files: Vec<(PathBuf, crate::viethoa_tech::TranslatableFormat)> = prof
+            .translatable_files
+            .iter()
+            .filter(|f| self.viethoa_selected_files.contains(&f.path))
+            .map(|f| (f.path.clone(), f.format))
+            .collect();
+
+        if files.is_empty() {
+            window.push_notification(
+                Notification::warning("Hãy chọn ít nhất 1 file văn bản để dịch."),
+                cx,
+            );
+            return;
+        }
+
+        self.is_translating_files = true;
+        self.translation_progress = Some((0, 1, "Đang trích xuất chuỗi văn bản...".to_string()));
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+        let cfg = self.data.viethoa_ai_config.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel::<
+            Result<
+                (usize, usize, String),
+                Result<crate::viethoa_translator::FileTranslationSummary, String>,
+            >,
+        >();
+        let rx = Arc::new(Mutex::new(rx));
+
+        let tx_prog = tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let res = rt.block_on(crate::viethoa_translator::translate_game_files(
+                    &client,
+                    &cfg,
+                    &game,
+                    &files,
+                    max_entries_limit,
+                    move |done, total, msg| {
+                        let _ = tx_prog.send(Ok((done, total, msg)));
+                    },
+                ));
+                let _ = tx.send(Err(res.map_err(|e| e.to_string())));
+            })
+            .detach();
+
+        let gid_done = game_id;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let rx_c = rx.clone();
+                let msg = cx
+                    .background_executor()
+                    .spawn(async move { rx_c.lock().ok()?.recv().ok() })
+                    .await;
+                let Some(item) = msg else {
+                    break;
+                };
+                match item {
+                    Ok((done, total, label)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.translation_progress = Some((done, total, label));
+                            cx.notify();
+                        });
+                    }
+                    Err(outcome) => {
+                        let gid_c = gid_done.clone();
+                        let _ = this.update_in(cx, |app, window, cx| {
+                            app.is_translating_files = false;
+                            app.translation_progress = None;
+                            match outcome {
+                                Ok(summary) => {
+                                    let note = format!(
+                                        "Đã dịch xong {} câu ({} file) và tự sao lưu bản gốc để Rollback!",
+                                        summary.entries_translated, summary.files_processed
+                                    );
+                                    app.last_translation_summary = Some(summary);
+                                    app.refresh_patches_for_game(&gid_c);
+                                    app.mark_game_as_viethoa_silent(&gid_c);
+                                    window.push_notification(Notification::success(note), cx);
+                                }
+                                Err(err) => {
+                                    window.push_notification(
+                                        Notification::error(format!("Dịch file thất bại: {err}")),
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn pick_and_translate_standalone_file(
+        &mut self,
+        max_entries_limit: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_translating_files {
+            return;
+        }
+        self.capture_ai_inputs_into_config(cx);
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+        let cfg = self.data.viethoa_ai_config.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_title("Chọn file ngôn ngữ game để dịch (.locres, .json, .csv, .po, .srt, .rpy, .xml, .ini)")
+                        .add_filter(
+                            "Game Localization",
+                            &["locres", "json", "csv", "po", "srt", "rpy", "xml", "ini", "properties"],
+                        )
+                        .pick_file()
+                })
+                .await;
+
+            let Some(file_path) = picked else {
+                return;
+            };
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_translating_files = true;
+                app.translation_progress = Some((0, 1, "Đang đọc file...".to_string()));
+                cx.notify();
+            });
+
+            let (tx, rx) = std::sync::mpsc::channel::<
+                Result<
+                    (usize, usize, String),
+                    Result<crate::viethoa_translator::FileTranslationSummary, String>,
+                >,
+            >();
+            let rx = Arc::new(Mutex::new(rx));
+            let tx_prog = tx.clone();
+
+            cx.background_executor()
+                .spawn(async move {
+                    let res = rt.block_on(crate::viethoa_translator::translate_standalone_file(
+                        &client,
+                        &cfg,
+                        &file_path,
+                        max_entries_limit,
+                        move |done, total, msg| {
+                            let _ = tx_prog.send(Ok((done, total, msg)));
+                        },
+                    ));
+                    let _ = tx.send(Err(res.map_err(|e| e.to_string())));
+                })
+                .detach();
+
+            loop {
+                let rx_c = rx.clone();
+                let msg = cx
+                    .background_executor()
+                    .spawn(async move { rx_c.lock().ok()?.recv().ok() })
+                    .await;
+                let Some(item) = msg else {
+                    break;
+                };
+                match item {
+                    Ok((done, total, label)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.translation_progress = Some((done, total, label));
+                            cx.notify();
+                        });
+                    }
+                    Err(outcome) => {
+                        let _ = this.update_in(cx, |app, window, cx| {
+                            app.is_translating_files = false;
+                            app.translation_progress = None;
+                            match outcome {
+                                Ok(summary) => {
+                                    let out_note = summary
+                                        .output_path_note
+                                        .clone()
+                                        .unwrap_or_default();
+                                    let msg = format!(
+                                        "Đã dịch {} câu và xuất ra: {out_note}",
+                                        summary.entries_translated
+                                    );
+                                    app.last_translation_summary = Some(summary);
+                                    window.push_notification(Notification::success(msg), cx);
+                                }
+                                Err(err) => {
+                                    window.push_notification(
+                                        Notification::error(format!("Dịch file rời thất bại: {err}")),
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn generate_web_prompt_for_selected_file(
+        &mut self,
+        game_id: String,
+        start_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.capture_ai_inputs_into_config(cx);
+        let game = self.data.games.iter().find(|g| g.id == game_id);
+        let Some(prof) = self.viethoa_tech_cache.get(&game_id) else {
+            return;
+        };
+        let Some(file_info) = prof
+            .translatable_files
+            .iter()
+            .find(|f| self.viethoa_selected_files.contains(&f.path))
+        else {
+            window.push_notification(
+                Notification::warning("Hãy chọn ít nhất 1 file văn bản để tạo gói Web Chat."),
+                cx,
+            );
+            return;
+        };
+
+        let batch = self.data.viethoa_ai_config.batch_size.clamp(10, 50);
+        match crate::viethoa_translator::create_web_prompt_session(
+            &file_info.path,
+            file_info.format,
+            game,
+            &self.data.viethoa_ai_config,
+            start_idx,
+            batch,
+        ) {
+            Ok(sess) => {
+                let prompt = sess.prompt_text.clone();
+                self.web_prompt_session = Some(sess);
+                self.copy_text(
+                    &prompt,
+                    "Prompt JSON (dán vào ChatGPT / Claude / Gemini Web)",
+                    window,
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(e) => {
+                window.push_notification(Notification::error(e.to_string()), cx);
+            }
+        }
+    }
+
+    pub fn apply_web_prompt_from_clipboard_or_input(
+        &mut self,
+        from_clipboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sess) = self.web_prompt_session.clone() else {
+            return;
+        };
+        let raw = if from_clipboard {
+            cx.read_from_clipboard()
+                .and_then(|c| c.text())
+                .unwrap_or_default()
+        } else {
+            self.web_prompt_response_input.read(cx).value().to_string()
+        };
+        if raw.trim().is_empty() {
+            window.push_notification(
+                Notification::warning(if from_clipboard {
+                    "Clipboard đang trống — hãy copy JSON kết quả từ Web AI trước."
+                } else {
+                    "Hãy dán JSON kết quả từ Web AI vào ô nhập."
+                }),
+                cx,
+            );
+            return;
+        }
+
+        match crate::viethoa_translator::apply_web_prompt_response(&sess, &raw) {
+            Ok(summary) => {
+                if let Some(ref gid) = sess.game_id {
+                    self.refresh_patches_for_game(gid);
+                    self.mark_game_as_viethoa_silent(gid);
+                }
+                let msg = format!(
+                    "Đã áp dụng {} câu dịch từ Web Chat (có sao lưu bản gốc)!",
+                    summary.entries_translated
+                );
+                self.last_translation_summary = Some(summary);
+                self.web_prompt_response_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                window.push_notification(Notification::success(msg), cx);
+            }
+            Err(e) => {
+                window.push_notification(
+                    Notification::error(format!("Không thể áp dụng kết quả Web Chat: {e}")),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn apply_font_fix_for_game(
+        &mut self,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+        let Some(prof) = self.viethoa_tech_cache.get(&game_id) else {
+            return;
+        };
+        match crate::viethoa_translator::apply_vietnamese_font_fix(&game, prof.engine) {
+            Ok(rec) => {
+                self.refresh_patches_for_game(&game_id);
+                window.push_notification(
+                    Notification::success(format!(
+                        "Đã vá Font Tiếng Việt thành công ({} file, hỗ trợ Rollback 1-click)!",
+                        rec.total_touched()
+                    )),
+                    cx,
+                );
+            }
+            Err(e) => {
+                window.push_notification(Notification::error(e.to_string()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn pick_and_install_patch_for_game(
+        &mut self,
+        game_id: String,
+        pick_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(game) = self.data.games.iter().find(|g| g.id == game_id).cloned() else {
+            return;
+        };
+        let prof = self.viethoa_tech_cache.get(&game_id).cloned();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    if pick_folder {
+                        rfd::FileDialog::new()
+                            .set_title("Chọn thư mục chứa Patch Việt hóa")
+                            .pick_folder()
+                    } else {
+                        rfd::FileDialog::new()
+                            .set_title("Chọn file Patch Việt hóa (.zip, .pak, .utoc, .ucas)")
+                            .add_filter("Patch Việt hóa", &["zip", "pak", "utoc", "ucas"])
+                            .pick_file()
+                    }
+                })
+                .await;
+
+            let Some(src_path) = picked else {
+                return;
+            };
+
+            let gid_c = game.id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::viethoa_patch::install_patch_source(&game, prof.as_ref(), &src_path)
+                })
+                .await;
+
+            let _ = this.update_in(cx, |app, window, cx| {
+                match res {
+                    Ok(rec) => {
+                        app.refresh_patches_for_game(&gid_c);
+                        app.mark_game_as_viethoa_silent(&gid_c);
+                        app.analyze_single_game_tech(gid_c, window, cx);
+                        window.push_notification(
+                            Notification::success(format!(
+                                "Đã cài '{}' ({} file mới, {} file gốc đã sao lưu)!",
+                                rec.label,
+                                rec.added_files.len(),
+                                rec.overwritten_files.len()
+                            )),
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        window.push_notification(
+                            Notification::error(format!("Cài Patch thất bại: {e}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn rollback_viethoa_patch(
+        &mut self,
+        game_id: String,
+        patch_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::viethoa_patch::rollback_patch(&game_id, &patch_id) {
+            Ok(msg) => {
+                self.refresh_patches_for_game(&game_id);
+                self.analyze_single_game_tech(game_id, window, cx);
+                window.push_notification(Notification::success(msg), cx);
+            }
+            Err(e) => {
+                window.push_notification(
+                    Notification::error(format!("Gỡ patch / khôi phục thất bại: {e}")),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn mark_game_as_viethoa_silent(&mut self, game_id: &str) {
+        if let Some(game) = self.data.games.iter_mut().find(|g| g.id == game_id) {
+            let has_tag = game.tags.iter().any(|t| {
+                let lc = t.trim().to_lowercase();
+                lc.contains("việt hóa") || lc.contains("viet hoa")
+            });
+            if !has_tag {
+                game.tags.push("Việt hóa".to_string());
+                self.persist();
+            }
+        }
+    }
+
+    // ── AI & Subscription CLI Hub Actions ───────────────────────────────────
+
+    pub fn scan_installed_sub_clis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ov_pair = (
+            self.data.viethoa_ai_config.provider,
+            self.ai_cli_path_input.read(cx).value().to_string(),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let list = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::viethoa_ai::detect_installed_sub_clis(Some((ov_pair.0, &ov_pair.1)))
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                let ready = list.iter().filter(|s| s.installed).count();
+                app.detected_sub_clis = list;
+                app.show_toast(
+                    crate::ui::ToastTone::Info,
+                    format!(
+                        "Đã kiểm tra tài khoản AI trên máy: {ready}/{} công cụ sẵn sàng",
+                        app.detected_sub_clis.len()
+                    ),
+                    window,
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_viethoa_ai_provider(
+        &mut self,
+        provider: crate::models::AiProviderKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.capture_ai_inputs_into_config(cx);
+        let prev = self.data.viethoa_ai_config.provider;
+        self.data.viethoa_ai_config.provider = provider;
+
+        // Fill smart defaults for endpoint & model when switching providers
+        let def_ep = provider.default_endpoint();
+        if !def_ep.is_empty()
+            && (self.data.viethoa_ai_config.endpoint_url.trim().is_empty()
+                || self.data.viethoa_ai_config.endpoint_url.trim() == prev.default_endpoint())
+        {
+            self.data.viethoa_ai_config.endpoint_url = def_ep.to_string();
+            self.ai_endpoint_input
+                .update(cx, |s, cx| s.set_value(def_ep, window, cx));
+        }
+
+        let def_model = provider.default_model();
+        if self.data.viethoa_ai_config.model.trim().is_empty()
+            || self.data.viethoa_ai_config.model.trim() == prev.default_model()
+        {
+            self.data.viethoa_ai_config.model = def_model.to_string();
+            self.ai_model_input
+                .update(cx, |s, cx| s.set_value(def_model, window, cx));
+        }
+
+        self.sync_ai_bridge_config();
+        self.persist();
+        cx.notify();
+    }
+
+    fn capture_ai_inputs_into_config(&mut self, cx: &Context<Self>) {
+        self.data.viethoa_ai_config.model = self.ai_model_input.read(cx).value().trim().to_string();
+        self.data.viethoa_ai_config.endpoint_url =
+            self.ai_endpoint_input.read(cx).value().trim().to_string();
+        self.data.viethoa_ai_config.api_key =
+            self.ai_api_key_input.read(cx).value().trim().to_string();
+        self.data.viethoa_ai_config.cli_path_override =
+            self.ai_cli_path_input.read(cx).value().trim().to_string();
+        self.data.viethoa_ai_config.glossary = self
+            .ai_glossary_input
+            .read(cx)
+            .value()
+            .replace(';', "\n")
+            .trim()
+            .to_string();
+        if let Ok(port) = self.ai_bridge_port_input.read(cx).value().trim().parse::<u16>() {
+            if port >= 1024 {
+                self.data.viethoa_ai_config.bridge_port = port;
+            }
+        }
+    }
+
+    pub fn save_viethoa_ai_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.capture_ai_inputs_into_config(cx);
+        self.sync_ai_bridge_config();
+        self.persist();
+        window.push_notification(
+            Notification::success(format!(
+                "Đã lưu cấu hình AI ({})",
+                self.data.viethoa_ai_config.provider.label()
+            )),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn sync_ai_bridge_config(&self) {
+        if let Some(ref handle) = self.ai_bridge_handle {
+            handle.update_config(self.data.viethoa_ai_config.clone());
+        }
+    }
+
+    pub fn launch_sub_cli_login(
+        &mut self,
+        provider: crate::models::AiProviderKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::viethoa_ai::launch_sub_cli_login_terminal(provider) {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::info(
+                        "Đã mở cửa sổ PowerShell đăng nhập tài khoản Sub — hoàn tất xong hãy bấm 'Quét công cụ Sub'.",
+                    ),
+                    cx,
+                );
+            }
+            Err(e) => {
+                window.push_notification(Notification::error(e.to_string()), cx);
+            }
+        }
+    }
+
+    pub fn test_viethoa_ai_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_testing_ai {
+            return;
+        }
+        self.capture_ai_inputs_into_config(cx);
+        self.sync_ai_bridge_config();
+        self.persist();
+
+        self.is_testing_ai = true;
+        self.ai_test_output = None;
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let rt = self.runtime.clone();
+        let cfg = self.data.viethoa_ai_config.clone();
+        let sample = self.ai_test_sample_input.read(cx).value().to_string();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(crate::viethoa_ai::test_provider_connection(
+                        &client, &cfg, &sample,
+                    ))
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.is_testing_ai = false;
+                match res {
+                    Ok(translated) => {
+                        app.ai_test_output = Some(Ok(translated));
+                        window.push_notification(
+                            Notification::success("Kết nối & dịch thử thành công!"),
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        app.ai_test_output = Some(Err(msg.clone()));
+                        window.push_notification(
+                            Notification::error(format!("Test dịch thất bại: {msg}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_viethoa_ai_bridge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut handle) = self.ai_bridge_handle.take() {
+            handle.stop();
+            window.push_notification(
+                Notification::info("Đã tắt GameVault Local AI Translation Bridge"),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        self.capture_ai_inputs_into_config(cx);
+        self.persist();
+        let cfg = self.data.viethoa_ai_config.clone();
+        match crate::viethoa_ai::LocalBridgeHandle::start(
+            &self.runtime,
+            self.http_client.clone(),
+            cfg,
+        ) {
+            Ok(handle) => {
+                let url = handle.endpoint_url();
+                self.ai_bridge_handle = Some(handle);
+                window.push_notification(
+                    Notification::success(format!("Đã bật Local AI Bridge tại {url}")),
+                    cx,
+                );
+            }
+            Err(e) => {
+                window.push_notification(
+                    Notification::error(format!("Không thể bật Local AI Bridge: {e}")),
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_viethoa_ai_bridge_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ref handle) = self.ai_bridge_handle {
+            handle.clear_cache();
+            window.push_notification(
+                Notification::info("Đã xóa bộ nhớ đệm (cache) của Local AI Bridge"),
+                cx,
+            );
+        }
+        cx.notify();
+    }
 }

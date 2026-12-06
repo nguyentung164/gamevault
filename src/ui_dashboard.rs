@@ -6,13 +6,13 @@ use crate::cleaner::{DuplicateGroup, JunkItem, JunkKind};
 use crate::link_tools::format_copy_all_links;
 use crate::models::{GameEntry, PlayStatus, UpdateStatus, format_bytes, format_playtime};
 use crate::release_feed::{LibraryMatch, WebReleaseItem};
+use crate::themes::card_hairline_border;
 use crate::ui::{
     ActiveTab, FeedMatchFilter, FeedSubTab, GameVaultApp, HistoryRangeFilter, HistorySyncFilter,
-    InspectorTab, StatusFilter,
+    InspectorTab, StatusFilter, UpdatesSubTab,
 };
 use crate::ui_sections::{compact_version_short, render_game_mini_banner};
 use chrono::{DateTime, Local, Utc};
-use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -90,7 +90,7 @@ fn format_date_full(dt: DateTime<Utc>) -> String {
     dt.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string()
 }
 
-fn section_card(cx: &Context<GameVaultApp>) -> gpui_kit::Div {
+fn section_card(dark: bool, cx: &Context<GameVaultApp>) -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
@@ -98,7 +98,105 @@ fn section_card(cx: &Context<GameVaultApp>) -> gpui_kit::Div {
         .p_4()
         .rounded_xl()
         .bg(cx.theme().group_box)
+        .border_1()
+        .border_color(card_hairline_border(dark))
         .shadow_xs()
+}
+
+/// Fill color for a drive usage bar / badge: danger ≥ 90%, warning ≥ 80%, otherwise neutral accent.
+fn drive_fill_color(used_pct: f32, cx: &Context<GameVaultApp>) -> Hsla {
+    if used_pct >= 90.0 {
+        cx.theme().danger
+    } else if used_pct >= 80.0 {
+        cx.theme().warning
+    } else {
+        cx.theme().chart_1
+    }
+}
+
+/// Compact "[94% đầy]" badge for a drive: red ≥ 90%, amber ≥ 80%, neutral below.
+fn drive_fill_badge(used_pct: f32, cx: &Context<GameVaultApp>) -> gpui_kit::Div {
+    let (bg, fg) = if used_pct >= 90.0 {
+        (cx.theme().danger.opacity(0.16), cx.theme().danger)
+    } else if used_pct >= 80.0 {
+        (cx.theme().warning.opacity(0.16), cx.theme().warning)
+    } else {
+        (cx.theme().secondary, cx.theme().muted_foreground)
+    };
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded_md()
+        .bg(bg)
+        .text_xs()
+        .font_semibold()
+        .text_color(fg)
+        .child(format!("{used_pct:.0}% đầy"))
+}
+
+/// Unified 56px page header used by Release Radar & Cleaner pages (Linear/Raycast style).
+fn page_header(
+    icon: IconName,
+    accent: Hsla,
+    title: &'static str,
+    subtitle: String,
+    trailing: AnyElement,
+    cx: &Context<GameVaultApp>,
+) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .min_h(px(56.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .flex_shrink_0()
+                        .rounded_xl()
+                        .bg(accent.opacity(0.14))
+                        .text_color(accent)
+                        .child(Icon::new(icon).small()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(div().text_lg().font_bold().truncate().child(title))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child(trailing),
+        )
 }
 
 impl GameVaultApp {
@@ -111,51 +209,13 @@ impl GameVaultApp {
     ) -> AnyElement {
         let summary = analytics::compute_dashboard(&self.data.games, &self.drive_stats);
 
-        let playing_count = summary
-            .status_counts
-            .iter()
-            .find(|(s, _)| *s == PlayStatus::Playing)
-            .map(|(_, c)| *c)
-            .unwrap_or(0);
-        let completed_count = summary
-            .status_counts
-            .iter()
-            .find(|(s, _)| *s == PlayStatus::Completed)
-            .map(|(_, c)| *c)
-            .unwrap_or(0);
         let played_games_count = self
             .data
             .games
             .iter()
             .filter(|g| g.playtime_seconds > 0 || g.last_played_at.is_some())
             .count();
-        let first_unknown_ver_id = self
-            .data
-            .games
-            .iter()
-            .find(|g| {
-                g.effective_version()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .is_none()
-            })
-            .map(|g| g.id.clone());
-
-        let subtitle = if summary.total_games == 0 {
-            "Chưa có game nào — thêm thư mục chứa game hoặc bấm Quét ổ đĩa để bắt đầu.".to_string()
-        } else {
-            let size_label = if summary.total_size_bytes > 0 {
-                format!(" • Tổng {}", format_bytes(summary.total_size_bytes))
-            } else {
-                String::new()
-            };
-            format!(
-                "{} game trên {} ổ đĩa{}",
-                summary.total_games,
-                summary.drive_stats.len(),
-                size_label
-            )
-        };
+        let no_play_history = summary.recently_played.is_empty() && summary.top_played.is_empty();
 
         div()
             .relative()
@@ -170,152 +230,249 @@ impl GameVaultApp {
                     .track_scroll(&self.dashboard_scroll)
                     .p_5()
                     .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .w_full()
-                    .max_w(px(1360.))
-                    .mx_auto()
-                    // Header row
-                    .child(self.render_dashboard_header(subtitle, cx))
-                    // Row 1: Asymmetric Bento Hero (2/3 Continue Playing + 1/3 Stacked KPIs)
-                    .child(self.render_dashboard_bento_hero(
-                        &summary,
-                        playing_count,
-                        completed_count,
-                        played_games_count,
-                        first_unknown_ver_id,
-                        cx,
-                    ))
-                    // Row 2: macOS-style Segmented Storage Bar + Smart Picker "Hôm nay chơi gì?"
-                    .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_stretch()
+                            .flex_col()
                             .gap_4()
+                            .w_full()
+                            .max_w(px(1360.))
+                            .mx_auto()
+                            // Unified PageHeader: "Tổng quan" + smart insight line + last check time
+                            .child(self.render_dashboard_header(&summary, cx))
+                            // Row 1: WOW Hero (accent glow + dual scrim + pagination) + 3 smart KPI tiles
+                            .child(self.render_dashboard_bento_hero(&summary, played_games_count, cx))
+                            // Row 2: Segmented storage card + full-bleed Spotlight picker
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(360.))
-                                    .child(self.render_macos_storage_bento_card(&summary, cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w(px(330.))
-                                    .flex_shrink_0()
-                                    .child(self.render_smart_picker_card(cx)),
-                            ),
-                    )
-                    // Row 3: Redesigned Clean Active Updates Card (2-col spacious preview, zero crushed titles!)
-                    .when(!summary.updates_list.is_empty(), |el| {
-                        el.child(self.render_active_updates_card(&summary.updates_list, cx))
-                    })
-                    // Row 4: 2-Column Analytics Section: Top 10 Largest + Recently/Top Played
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_start()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(320.))
-                                    .child(self.render_top_largest_card(&summary.top_largest, cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(320.))
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_stretch()
                                     .gap_4()
                                     .child(
-                                        self.render_recently_played_card(
-                                            &summary.recently_played,
-                                            cx,
-                                        ),
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w(px(360.))
+                                            .child(self.render_macos_storage_bento_card(&summary, cx)),
                                     )
-                                    .child(self.render_top_played_card(&summary.top_played, cx)),
-                            ),
-                    )
-                    // Row 5: Bottom 2-Column Row: PlayStatus Breakdown + Recent Update Timeline
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_start()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(320.))
-                                    .child(self.render_play_status_card(
-                                        &summary.status_counts,
-                                        summary.total_games,
-                                        cx,
-                                    )),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .w(px(330.))
+                                            .flex_shrink_0()
+                                            .child(self.render_smart_picker_card(cx)),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(320.))
+                            // Row 3: Active updates (drive pills + web source & post date)
+                            .when(!summary.updates_list.is_empty(), |el| {
+                                el.child(self.render_active_updates_card(&summary.updates_list, cx))
+                            })
+                            // Below the fold
+                            .when(no_play_history, |el| {
+                                el.child(self.render_dashboard_play_tip(cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_start()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .flex_1()
+                                                    .min_w(px(320.))
+                                                    .child(self.render_top_largest_card(
+                                                        &summary.top_largest,
+                                                        cx,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .flex_1()
+                                                    .min_w(px(320.))
+                                                    .child(self.render_play_status_card(
+                                                        &summary.status_counts,
+                                                        summary.total_games,
+                                                        cx,
+                                                    )),
+                                            ),
+                                    )
                                     .child(self.render_update_timeline_card(
                                         &summary.recent_timeline,
                                         cx,
-                                    )),
-                            ),
+                                    ))
+                            })
+                            .when(!no_play_history, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_start()
+                                        .gap_4()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w(px(320.))
+                                                .child(self.render_top_largest_card(
+                                                    &summary.top_largest,
+                                                    cx,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w(px(320.))
+                                                .gap_4()
+                                                .child(self.render_recently_played_card(
+                                                    &summary.recently_played,
+                                                    cx,
+                                                ))
+                                                .child(
+                                                    self.render_top_played_card(&summary.top_played, cx),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_start()
+                                        .gap_4()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w(px(320.))
+                                                .child(self.render_play_status_card(
+                                                    &summary.status_counts,
+                                                    summary.total_games,
+                                                    cx,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w(px(320.))
+                                                .child(self.render_update_timeline_card(
+                                                    &summary.recent_timeline,
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                            }),
                     ),
-                ),
             )
             .vertical_scrollbar(&self.dashboard_scroll)
             .into_any_element()
     }
 
-    /// Asymmetric Bento Top Row: Left 2/3 Hero "Tiếp tục chơi" banner card + Right 1/3 stacked KPI Bento cards.
-    fn render_dashboard_bento_hero(
-        &self,
-        summary: &analytics::DashboardSummary,
-        playing_count: usize,
-        completed_count: usize,
-        played_games_count: usize,
-        first_unknown_ver_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let hero_game: Option<GameEntry> = self
+    /// One slim tip line replacing the two bulky "Chơi gần đây" / "Chơi nhiều nhất" empty states.
+    fn render_dashboard_play_tip(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2p5()
+            .px_4()
+            .py_2p5()
+            .rounded_xl()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(card_hairline_border(self.data.dark_mode))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .bg(cx.theme().chart_3.opacity(0.16))
+                    .text_color(cx.theme().chart_3)
+                    .child(Icon::new(IconName::Play).xsmall()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Mẹo: khởi chạy game ngay trong GameVault để tự ghi giờ chơi — mục Chơi gần đây & Chơi nhiều nhất sẽ hiện ra sau phiên đầu tiên."),
+            )
+            .into_any_element()
+    }
+
+    /// Up to 5 featured games for the Hero carousel: recently played → favorites → newest with artwork.
+    fn dash_featured_games(&self) -> Vec<&GameEntry> {
+        let mut recent: Vec<&GameEntry> = self
             .data
             .games
             .iter()
             .filter(|g| g.last_played_at.is_some())
-            .max_by_key(|g| g.last_played_at)
-            .or_else(|| self.data.games.iter().find(|g| g.favorite))
-            .or_else(|| {
-                self.data
-                    .games
-                    .iter()
-                    .filter(|g| g.banner_path.is_some())
-                    .max_by_key(|g| g.installed_at)
-            })
-            .or_else(|| self.data.games.first())
-            .cloned();
+            .collect();
+        recent.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
+        let favorites = self.data.games.iter().filter(|g| g.favorite);
+        let mut with_art: Vec<&GameEntry> = self
+            .data
+            .games
+            .iter()
+            .filter(|g| g.banner_path.is_some())
+            .collect();
+        with_art.sort_by(|a, b| b.installed_at.cmp(&a.installed_at));
 
-        let has_updates = summary.updates_available > 0;
-        let has_unknown_ver = summary.unknown_version_count > 0;
+        let mut out: Vec<&GameEntry> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for g in recent.into_iter().chain(favorites).chain(with_art) {
+            if out.len() >= 5 {
+                break;
+            }
+            if seen.insert(g.id.as_str()) {
+                out.push(g);
+            }
+        }
+        if out.is_empty() {
+            if let Some(g) = self.data.games.first() {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    /// Asymmetric Bento Top Row: WOW Hero banner (left) + 3 smart KPI tiles (right).
+    fn render_dashboard_bento_hero(
+        &self,
+        summary: &analytics::DashboardSummary,
+        played_games_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dark = self.data.dark_mode;
+        let hairline = card_hairline_border(dark);
+        let featured = self.dash_featured_games();
+        let featured_len = featured.len();
+        let active_idx = if featured_len == 0 {
+            0
+        } else {
+            self.hero_featured_index % featured_len
+        };
+        let hero_game: Option<GameEntry> = featured.get(active_idx).map(|g| (*g).clone());
+
+        let white = hsla(0., 0., 1.0, 1.0);
 
         let hero_card = if let Some(g) = hero_game {
             let play_id = g.id.clone();
@@ -327,12 +484,23 @@ impl GameVaultApp {
                 .as_ref()
                 .or(g.cover_path.as_ref())
                 .cloned();
+            let accent = art_path
+                .as_deref()
+                .and_then(crate::themes::extract_dominant_accent)
+                .unwrap_or(cx.theme().primary);
             let kicker = if let Some(lp) = g.last_played_at {
                 format!("Tiếp tục chơi • {}", format_relative_time(lp))
             } else if g.favorite {
                 "Game yêu thích nổi bật".to_string()
             } else {
                 "Nổi bật trong thư viện".to_string()
+            };
+            let play_label = if is_running {
+                "Đang chơi"
+            } else if g.last_played_at.is_some() {
+                "Chơi tiếp"
+            } else {
+                "Chơi ngay"
             };
             let mut meta_parts = vec![format!("Ổ {}", g.drive)];
             if let Some(sz) = g.size_bytes {
@@ -351,11 +519,13 @@ impl GameVaultApp {
                 .flex_col()
                 .flex_1()
                 .min_w(px(360.))
-                .h(px(212.))
+                .h(px(220.))
                 .rounded_2xl()
                 .overflow_hidden()
-                .shadow_sm()
+                .shadow_md()
                 .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(accent.opacity(0.4))
                 .child(if let Some(path) = art_path {
                     img(path)
                         .size_full()
@@ -366,39 +536,96 @@ impl GameVaultApp {
                         .size_full()
                         .bg(linear_gradient(
                             135.,
-                            linear_color_stop(cx.theme().primary.opacity(0.65), 0.0),
+                            linear_color_stop(accent.opacity(0.65), 0.0),
                             linear_color_stop(cx.theme().secondary, 1.0),
                         ))
                         .into_any_element()
                 })
-                .child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(hsla(0., 0., 0., 0.18), 0.0),
-                        linear_color_stop(hsla(0., 0., 0., 0.86), 1.0),
-                    )),
-                )
+                // Scrim 1: vertical (top clear → bottom deep) for title legibility
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    180.,
+                    linear_color_stop(hsla(0., 0., 0., 0.06), 0.0),
+                    linear_color_stop(hsla(0., 0., 0., 0.88), 1.0),
+                )))
+                // Scrim 2: horizontal (left deep → right clear) so text stays crisp on any artwork
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(hsla(0., 0., 0., 0.62), 0.0),
+                    linear_color_stop(hsla(0., 0., 0., 0.0), 0.72),
+                )))
+                // Subtle accent glow rising from bottom-left
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    45.,
+                    linear_color_stop(accent.opacity(0.22), 0.0),
+                    linear_color_stop(accent.opacity(0.0), 0.55),
+                )))
                 .child(
                     div()
                         .absolute()
                         .top_3()
                         .left_3p5()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
                         .px_2p5()
                         .py_1()
                         .rounded_full()
-                        .bg(hsla(0., 0., 0., 0.52))
+                        .bg(hsla(0., 0., 0., 0.48))
+                        .border_1()
+                        .border_color(hsla(0., 0., 1., 0.12))
                         .text_xs()
                         .font_medium()
                         .text_color(hsla(0., 0., 0.96, 0.95))
+                        .child(div().size(px(6.)).rounded_full().bg(accent))
                         .child(kicker),
                 )
+                // Pagination dots (top-right) to flip between top featured games
+                .when(featured_len > 1, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_3()
+                            .right_3p5()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_0p5()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0., 0.42))
+                            .children((0..featured_len).map(|i| {
+                                let is_active = i == active_idx;
+                                div()
+                                    .id(SharedString::from(format!("dash-hero-dot-{i}")))
+                                    .p_1()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.hero_featured_index = i;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .h(px(6.))
+                                            .w(px(if is_active { 18. } else { 6. }))
+                                            .rounded_full()
+                                            .bg(if is_active {
+                                                hsla(0., 0., 1., 0.96)
+                                            } else {
+                                                hsla(0., 0., 1., 0.42)
+                                            }),
+                                    )
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .absolute()
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .p_4()
+                        .p_5()
                         .flex()
                         .flex_row()
                         .items_end()
@@ -413,16 +640,16 @@ impl GameVaultApp {
                                 .flex_1()
                                 .child(
                                     div()
-                                        .text_xl()
+                                        .text_2xl()
                                         .font_bold()
-                                        .text_color(hsla(0., 0., 1.0, 1.0))
+                                        .text_color(white)
                                         .truncate()
                                         .child(g.display_name().to_string()),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(hsla(0., 0., 0.9, 0.88))
+                                        .text_color(hsla(0., 0., 0.92, 0.9))
                                         .truncate()
                                         .child(meta_parts.join(" • ")),
                                 ),
@@ -434,31 +661,42 @@ impl GameVaultApp {
                                 .items_center()
                                 .gap_2()
                                 .flex_shrink_0()
+                                // Glass pill "Chi tiết"
                                 .child(
-                                    Button::new("dash-hero-detail")
-                                        .outline()
-                                        .small()
-                                        .label("Chi tiết")
+                                    div()
+                                        .id("dash-hero-detail")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .h(px(32.))
+                                        .px_3p5()
+                                        .rounded_full()
+                                        .bg(hsla(0., 0., 1., 0.14))
+                                        .border_1()
+                                        .border_color(hsla(0., 0., 1., 0.25))
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(white)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(hsla(0., 0., 1., 0.22)))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.navigate_to_game_and_tab(
                                                 nav_id.clone(),
                                                 window,
                                                 cx,
                                             );
-                                        })),
+                                        }))
+                                        .child(Icon::new(IconName::Info).xsmall().text_color(white))
+                                        .child("Chi tiết"),
                                 )
                                 .when(has_exe, |el| {
                                     el.child(
                                         Button::new("dash-hero-play")
                                             .primary()
-                                            .small()
                                             .icon(IconName::Play)
                                             .loading(is_running)
-                                            .label(if is_running {
-                                                "Đang chơi"
-                                            } else {
-                                                "Chơi tiếp"
-                                            })
+                                            .label(play_label)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.launch_game(play_id.clone(), window, cx);
                                             })),
@@ -476,11 +714,13 @@ impl GameVaultApp {
                 .justify_center()
                 .flex_1()
                 .min_w(px(360.))
-                .h(px(212.))
+                .h(px(220.))
                 .p_5()
                 .gap_3()
                 .rounded_2xl()
                 .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
                 .shadow_xs()
                 .child(Icon::new(IconName::FolderOpen).large().text_color(cx.theme().primary))
                 .child(
@@ -509,47 +749,147 @@ impl GameVaultApp {
                 .into_any_element()
         };
 
-        // Right 1/3 column: 2 crisp stacked Bento stat tiles
+        // ── KPI tiles data ──
+        let has_updates = summary.updates_available > 0;
+        let update_names: Vec<String> = summary
+            .updates_list
+            .iter()
+            .take(2)
+            .map(|(_, name, _, _)| name.clone())
+            .collect();
+        let more_updates = summary.updates_list.len().saturating_sub(update_names.len());
+        let updates_caption = if !has_updates {
+            "Mọi game đã được cập nhật".to_string()
+        } else if update_names.is_empty() {
+            "Bấm Xem để mở danh sách".to_string()
+        } else if more_updates > 0 {
+            format!("{} +{more_updates}", update_names.join(", "))
+        } else {
+            update_names.join(", ")
+        };
+
+        let total_games = summary.total_games;
+        let ready_count = self
+            .data
+            .games
+            .iter()
+            .filter(|g| g.executable.is_some())
+            .count();
+        // (label, value, caption, accent, progress %, click target)
+        let (smart_label, smart_value, smart_caption, smart_accent, smart_progress, smart_target): (
+            &'static str,
+            String,
+            String,
+            Hsla,
+            Option<f32>,
+            Option<ActiveTab>,
+        ) = if summary.total_playtime_seconds > 0 {
+            (
+                "Giờ chơi",
+                format_playtime(summary.total_playtime_seconds),
+                format!("{played_games_count} game • ★ {}", summary.favorites_count),
+                cx.theme().chart_3,
+                None,
+                None,
+            )
+        } else if let Some(rep) = &self.viethoa_tech_report {
+            let feasible = rep.direct_count + rep.auto_translate_count;
+            let pct = if rep.scanned_games > 0 {
+                feasible as f32 / rep.scanned_games as f32 * 100.0
+            } else {
+                0.0
+            };
+            (
+                "Tự Việt hóa",
+                feasible.to_string(),
+                format!("/{} game khả thi", rep.scanned_games),
+                cx.theme().chart_4,
+                Some(pct),
+                Some(ActiveTab::VietHoa),
+            )
+        } else {
+            let pct = if total_games > 0 {
+                ready_count as f32 / total_games as f32 * 100.0
+            } else {
+                0.0
+            };
+            (
+                "Sức khỏe thư viện",
+                format!("{pct:.0}%"),
+                format!("{ready_count}/{total_games} sẵn sàng chơi"),
+                cx.theme().chart_4,
+                Some(pct),
+                Some(ActiveTab::Library),
+            )
+        };
+
+        let unknown_count = summary.unknown_version_count.min(total_games);
+        let has_unknown_ver = unknown_count > 0;
+        let identified_pct = if total_games > 0 {
+            (total_games - unknown_count) as f32 / total_games as f32 * 100.0
+        } else {
+            0.0
+        };
+
+        let tile_base = |id: &'static str, cx: &Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .justify_between()
+                .flex_1()
+                .min_w_0()
+                .h(px(104.))
+                .p_3()
+                .rounded_2xl()
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
+                .shadow_xs()
+        };
+
         let side_kpis = div()
             .flex()
             .flex_col()
-            .justify_between()
             .gap_3()
             .w(px(330.))
             .flex_shrink_0()
+            // Top tile: Updates available
             .child(
-                // Top Tile: Updates Available
                 div()
                     .id("dash-bento-updates")
                     .flex()
-                    .flex_row()
-                    .items_center()
+                    .flex_col()
                     .justify_between()
-                    .gap_3()
-                    .h(px(100.))
+                    .h(px(104.))
                     .px_4()
                     .py_3()
                     .rounded_2xl()
                     .bg(if has_updates {
-                        cx.theme().group_box.blend(cx.theme().warning.opacity(0.11))
+                        cx.theme().group_box.blend(cx.theme().warning.opacity(0.10))
                     } else {
                         cx.theme().group_box
                     })
+                    .border_1()
+                    .border_color(if has_updates {
+                        cx.theme().warning.opacity(0.28)
+                    } else {
+                        hairline
+                    })
                     .shadow_xs()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_tab = ActiveTab::Updates;
-                        cx.notify();
-                    }))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .min_w_0()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
                                     .text_xs()
                                     .font_medium()
                                     .text_color(if has_updates {
@@ -557,118 +897,84 @@ impl GameVaultApp {
                                     } else {
                                         cx.theme().muted_foreground
                                     })
+                                    .child(
+                                        Icon::new(if has_updates {
+                                            IconName::ArrowDown
+                                        } else {
+                                            IconName::CircleCheck
+                                        })
+                                        .xsmall()
+                                        .text_color(if has_updates {
+                                            cx.theme().warning
+                                        } else {
+                                            cx.theme().success
+                                        }),
+                                    )
                                     .child("Bản cập nhật mới"),
                             )
+                            .child(
+                                Button::new("dash-kpi-updates-view")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Xem →")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.updates_sub_tab = UpdatesSubTab::UpdateAvailable;
+                                        this.active_tab = ActiveTab::Updates;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_end()
+                            .gap_2p5()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_2xl()
                                     .font_bold()
-                                    .when(has_updates, |d| d.text_color(cx.theme().warning))
+                                    .flex_shrink_0()
+                                    .text_color(if has_updates {
+                                        cx.theme().warning
+                                    } else {
+                                        cx.theme().foreground
+                                    })
                                     .child(summary.updates_available.to_string()),
                             )
                             .child(
                                 div()
+                                    .pb_1()
+                                    .min_w_0()
+                                    .flex_1()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .truncate()
-                                    .child(if has_updates {
-                                        "Bấm để xem danh sách cập nhật"
-                                    } else {
-                                        "Mọi game đã được cập nhật"
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(40.))
-                            .rounded_xl()
-                            .bg(if has_updates {
-                                cx.theme().warning.opacity(0.16)
-                            } else {
-                                cx.theme().success.opacity(0.14)
-                            })
-                            .child(
-                                Icon::new(if has_updates {
-                                    IconName::ArrowDown
-                                } else {
-                                    IconName::CircleCheck
-                                })
-                                .text_color(if has_updates {
-                                    cx.theme().warning
-                                } else {
-                                    cx.theme().success
-                                }),
+                                    .child(updates_caption),
                             ),
                     ),
             )
             .child(
-                // Bottom Tile: Compact Library + Playtime + Unknown Version Pill
                 div()
                     .flex()
                     .flex_row()
-                    .gap_2p5()
-                    .h(px(100.))
+                    .gap_3()
+                    // Bottom-left smart tile: Playtime OR Library health / Auto Việt hóa
                     .child(
-                        div()
-                            .id("dash-bento-playtime")
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .flex_1()
-                            .min_w_0()
-                            .p_3()
-                            .rounded_2xl()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Giờ chơi"),
-                            )
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_bold()
-                                    .truncate()
-                                    .child(format_playtime(summary.total_playtime_seconds)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(format!(
-                                        "{played_games_count} game • ★ {}",
-                                        summary.favorites_count
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("dash-bento-unknown-mini")
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .flex_1()
-                            .min_w_0()
-                            .p_3()
-                            .rounded_2xl()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
-                            .when(has_unknown_ver, |el| {
-                                let first_id = first_unknown_ver_id.clone();
+                        tile_base("dash-bento-smart", cx)
+                            .when_some(smart_target, |el, target| {
                                 el.cursor_pointer()
                                     .hover(|s| s.bg(cx.theme().list_hover))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(id) = first_id.clone() {
-                                            this.navigate_to_game_and_tab(id.clone(), window, cx);
-                                            this.open_quick_version_edit(id, window, cx);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if target == ActiveTab::Library {
+                                            this.favorites_only = false;
+                                            this.play_status_filter = None;
+                                            this.drive_filter = None;
+                                            this.status_filter = StatusFilter::All;
                                         }
+                                        this.active_tab = target;
+                                        cx.notify();
                                     }))
                             })
                             .child(
@@ -676,36 +982,105 @@ impl GameVaultApp {
                                     .text_xs()
                                     .font_medium()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(if has_unknown_ver {
-                                        "Thiếu ver"
-                                    } else {
-                                        "Đang chơi"
+                                    .truncate()
+                                    .child(smart_label),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_bold()
+                                    .truncate()
+                                    .text_color(smart_accent)
+                                    .child(smart_value),
+                            )
+                            .when_some(smart_progress, |el, pct| {
+                                el.child(
+                                    Progress::new("dash-bento-smart-prog")
+                                        .xsmall()
+                                        .color(smart_accent)
+                                        .value(pct),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(smart_caption),
+                            ),
+                    )
+                    // Bottom-right tile: Missing version + identified progress
+                    .child(
+                        tile_base("dash-bento-unknown-mini", cx)
+                            .when(has_unknown_ver, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().list_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.favorites_only = false;
+                                        this.play_status_filter = None;
+                                        this.drive_filter = None;
+                                        this.status_filter = StatusFilter::NeedsReview;
+                                        this.active_tab = ActiveTab::Library;
+                                        cx.notify();
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(if has_unknown_ver {
+                                                "Thiếu ver"
+                                            } else {
+                                                "Version"
+                                            }),
+                                    )
+                                    .when(has_unknown_ver, |el| {
+                                        el.child(
+                                            Icon::new(IconName::ChevronRight)
+                                                .xsmall()
+                                                .text_color(cx.theme().muted_foreground),
+                                        )
                                     }),
                             )
                             .child(
                                 div()
                                     .text_lg()
                                     .font_bold()
-                                    .child(if has_unknown_ver {
-                                        summary.unknown_version_count.to_string()
+                                    .text_color(if has_unknown_ver {
+                                        cx.theme().warning
                                     } else {
-                                        playing_count.to_string()
+                                        cx.theme().success
+                                    })
+                                    .child(if has_unknown_ver {
+                                        unknown_count.to_string()
+                                    } else {
+                                        "Đủ".to_string()
                                     }),
+                            )
+                            .child(
+                                Progress::new("dash-bento-ver-prog")
+                                    .xsmall()
+                                    .color(if has_unknown_ver {
+                                        cx.theme().chart_1
+                                    } else {
+                                        cx.theme().success
+                                    })
+                                    .value(identified_pct),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(if has_unknown_ver {
-                                        cx.theme().primary
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
+                                    .text_color(cx.theme().muted_foreground)
                                     .truncate()
-                                    .child(if has_unknown_ver {
-                                        "Bấm điền nhanh →".to_string()
-                                    } else {
-                                        format!("Xong: {completed_count}")
-                                    }),
+                                    .child(format!("{identified_pct:.0}% đã nhận diện")),
                             ),
                     ),
             );
@@ -761,13 +1136,13 @@ impl GameVaultApp {
         let denom = (summary.total_size_bytes.saturating_add(junk_bytes)).max(1) as f32;
 
         let segments: Vec<(&'static str, u64, Hsla)> = vec![
-            ("Top 5 game nặng", top5_bytes, cx.theme().primary),
-            ("Game chưa mở", unplayed_bytes, cx.theme().info),
-            ("Game khác", other_bytes, cx.theme().success),
-            ("File rác (Cleaner)", junk_bytes, cx.theme().warning),
+            ("Top 5 game nặng", top5_bytes, cx.theme().chart_1),
+            ("Game chưa mở", unplayed_bytes, cx.theme().chart_2),
+            ("Game khác", other_bytes, cx.theme().chart_3),
+            ("File rác (Cleaner)", junk_bytes, cx.theme().chart_5),
         ];
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -781,7 +1156,7 @@ impl GameVaultApp {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(IconName::HardDrive).small().text_color(cx.theme().primary))
+                            .child(Icon::new(IconName::HardDrive).small().text_color(cx.theme().chart_1))
                             .child(div().text_sm().font_semibold().child("Phân bổ dung lượng")),
                     )
                     .child(
@@ -796,7 +1171,7 @@ impl GameVaultApp {
                             )),
                     ),
             )
-            // macOS Storage horizontal segmented bar
+            // Segmented bar (chart_1 / chart_2 / chart_3 / chart_5 — clearly separated hues)
             .when(summary.total_size_bytes > 0, |el| {
                 el.child(
                     div()
@@ -851,14 +1226,14 @@ impl GameVaultApp {
                         ),
                 )
             })
-            // Per-drive real Windows free space strip
+            // Per-drive real Windows free space strip with unambiguous "[94% đầy]" badge
             .when(!summary.drive_stats.is_empty(), |el| {
                 el.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .pt_2()
+                        .pt_1()
                         .children(summary.drive_stats.iter().enumerate().map(|(idx, stat)| {
                             let pct_value = stat
                                 .disk_info
@@ -872,28 +1247,28 @@ impl GameVaultApp {
                                         0.0
                                     }
                                 });
-                            let bar_color = disk_usage_color(pct_value, cx);
+                            let bar_color = drive_fill_color(pct_value, cx);
+                            let has_disk = stat.disk_info.is_some();
                             let free_txt = stat
                                 .disk_info
                                 .map(|d| {
                                     format!(
-                                        "Trống {} / {} ({:.0}%)",
+                                        "Trống {} / {} ›",
                                         format_bytes(d.free_bytes),
-                                        format_bytes(d.total_bytes),
-                                        pct_value
+                                        format_bytes(d.total_bytes)
                                     )
                                 })
-                                .unwrap_or_else(|| format_bytes(stat.games_size_bytes));
+                                .unwrap_or_else(|| format!("{} ›", format_bytes(stat.games_size_bytes)));
                             let drv_click = stat.drive.clone();
                             div()
                                 .id(SharedString::from(format!("dash-seg-drv-{idx}")))
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap_1p5()
                                 .px_2p5()
-                                .py_1p5()
+                                .py_2()
                                 .rounded_lg()
-                                .bg(cx.theme().secondary.opacity(0.65))
+                                .bg(cx.theme().secondary.opacity(0.55))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(cx.theme().list_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -911,6 +1286,8 @@ impl GameVaultApp {
                                         .text_xs()
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .font_semibold()
                                                 .child(format!(
                                                     "Ổ {} • {} game ({})",
@@ -921,8 +1298,19 @@ impl GameVaultApp {
                                         )
                                         .child(
                                             div()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(free_txt),
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .flex_shrink_0()
+                                                .when(has_disk, |row| {
+                                                    row.child(drive_fill_badge(pct_value, cx))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(free_txt),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -939,7 +1327,7 @@ impl GameVaultApp {
             .into_any_element()
     }
 
-    /// Smart Picker Bento Card: "Hôm nay chơi gì?" — picks a game from backlog/unplayed pool.
+    /// Smart Picker "Hôm nay chơi gì?" — full-bleed Spotlight artwork card, zero dead space.
     fn render_smart_picker_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut pool: Vec<&GameEntry> = self
             .data
@@ -962,9 +1350,8 @@ impl GameVaultApp {
             Some(pool[idx].clone())
         };
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .flex_1()
-            .justify_between()
             .child(
                 div()
                     .flex()
@@ -995,9 +1382,17 @@ impl GameVaultApp {
                     }),
             )
             .child(if let Some(g) = picked {
-                let nav_id = g.id.clone();
+                let nav_art = g.id.clone();
+                let nav_btn = g.id.clone();
                 let play_id = g.id.clone();
                 let has_exe = g.executable.is_some();
+                let is_running = self.running_game_id.as_deref() == Some(g.id.as_str());
+                let art_path = g
+                    .banner_path
+                    .as_ref()
+                    .or(g.cover_path.as_ref())
+                    .cloned();
+                let accent = cx.theme().primary;
                 let reason = if g.play_status == PlayStatus::Playing {
                     "Đang chơi dở — vào tiếp thôi!"
                 } else if g.play_status == PlayStatus::Backlog {
@@ -1007,95 +1402,240 @@ impl GameVaultApp {
                 } else {
                     "Gợi ý ngẫu nhiên từ thư viện"
                 };
+                let drive_badge = format!(
+                    "Ổ {}{}",
+                    g.drive,
+                    g.size_bytes
+                        .map(|s| format!(" • {}", format_bytes(s)))
+                        .unwrap_or_default()
+                );
+                let initials: String = g
+                    .display_name()
+                    .split_whitespace()
+                    .filter_map(|w| w.chars().next())
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase();
 
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .flex_1()
+                    .gap_3()
+                    // Full-bleed Spotlight artwork (grows to fill the card height)
                     .child(
                         div()
-                            .id("dash-picker-game")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2p5()
-                            .p_2p5()
+                            .id("dash-picker-art")
+                            .relative()
+                            .w_full()
+                            .flex_1()
+                            .min_h(px(148.))
                             .rounded_xl()
+                            .overflow_hidden()
                             .bg(cx.theme().secondary)
+                            .border_1()
+                            .border_color(card_hairline_border(self.data.dark_mode))
                             .cursor_pointer()
-                            .hover(|s| s.bg(cx.theme().list_hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.navigate_to_game_and_tab(nav_id.clone(), window, cx);
+                                this.navigate_to_game_and_tab(nav_art.clone(), window, cx);
                             }))
-                            .child(render_game_mini_banner(&g, 72.0, 42.0, cx))
+                            .child(if let Some(path) = art_path {
+                                img(path)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(linear_gradient(
+                                        135.,
+                                        linear_color_stop(accent.opacity(0.55), 0.0),
+                                        linear_color_stop(cx.theme().chart_3.opacity(0.35), 1.0),
+                                    ))
+                                    .text_2xl()
+                                    .font_bold()
+                                    .text_color(hsla(0., 0., 1., 0.85))
+                                    .child(if initials.is_empty() {
+                                        "GV".to_string()
+                                    } else {
+                                        initials
+                                    })
+                                    .into_any_element()
+                            })
+                            .child(div().absolute().inset_0().bg(linear_gradient(
+                                180.,
+                                linear_color_stop(hsla(0., 0., 0., 0.0), 0.35),
+                                linear_color_stop(hsla(0., 0., 0., 0.84), 1.0),
+                            )))
                             .child(
                                 div()
+                                    .absolute()
+                                    .top_2()
+                                    .right_2()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(hsla(0., 0., 0., 0.55))
+                                    .border_1()
+                                    .border_color(hsla(0., 0., 1., 0.14))
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(hsla(0., 0., 1., 0.95))
+                                    .child(drive_badge),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .px_3()
+                                    .pb_2p5()
                                     .flex()
                                     .flex_col()
-                                    .min_w_0()
-                                    .flex_1()
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_semibold()
+                                            .text_base()
+                                            .font_bold()
+                                            .text_color(hsla(0., 0., 1., 1.))
                                             .truncate()
                                             .child(g.display_name().to_string()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
+                                            .text_color(hsla(0., 0., 0.94, 0.86))
                                             .truncate()
                                             .child(reason),
                                     ),
                             ),
                     )
+                    // Dual action row: [Chi tiết] outline + [▶ Chơi ngay] soft tonal accent
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
                             .gap_2()
                             .child(
                                 div()
+                                    .id("dash-picker-detail")
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1p5()
+                                    .flex_1()
+                                    .h(px(30.))
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
                                     .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "Ổ {}{}",
-                                        g.drive,
-                                        g.size_bytes
-                                            .map(|s| format!(" • {}", format_bytes(s)))
-                                            .unwrap_or_default()
-                                    )),
+                                    .font_medium()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().list_hover))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.navigate_to_game_and_tab(nav_btn.clone(), window, cx);
+                                    }))
+                                    .child(Icon::new(IconName::Info).xsmall())
+                                    .child("Chi tiết"),
                             )
-                            .when(has_exe, |el| {
-                                el.child(
-                                    Button::new("dash-picker-play")
-                                        .primary()
-                                        .xsmall()
-                                        .icon(IconName::Play)
-                                        .label("Chơi ngay")
+                            .when(has_exe, |row| {
+                                row.child(
+                                    div()
+                                        .id("dash-picker-play")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_1p5()
+                                        .flex_1()
+                                        .h(px(30.))
+                                        .rounded_lg()
+                                        .bg(accent.opacity(0.16))
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(accent)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(accent.opacity(0.26)))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.launch_game(play_id.clone(), window, cx);
-                                        })),
+                                        }))
+                                        .child(Icon::new(IconName::Play).xsmall().text_color(accent))
+                                        .child(if is_running { "Đang chạy" } else { "Chơi ngay" }),
                                 )
                             }),
                     )
                     .into_any_element()
             } else {
                 div()
-                    .py_5()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .min_h(px(148.))
+                    .rounded_xl()
+                    .bg(cx.theme().secondary.opacity(0.5))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::FolderOpen).text_color(cx.theme().muted_foreground))
                     .child("Quét thư mục game để nhận gợi ý chơi mỗi ngày.")
                     .into_any_element()
             })
             .into_any_element()
     }
 
-    fn render_dashboard_header(&self, subtitle: String, cx: &mut Context<Self>) -> AnyElement {
+    /// Unified PageHeader: "Tổng quan" + real-data insight line (+ red full-drive alerts) + last check time.
+    fn render_dashboard_header(
+        &self,
+        summary: &analytics::DashboardSummary,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let insight = if summary.total_games == 0 {
+            "Chưa có game nào — thêm thư mục chứa game để bắt đầu.".to_string()
+        } else {
+            let size_part = if summary.total_size_bytes > 0 {
+                format!(" · {}", format_bytes(summary.total_size_bytes))
+            } else {
+                String::new()
+            };
+            format!(
+                "{} game{} trên {} ổ",
+                summary.total_games,
+                size_part,
+                summary.drive_stats.len()
+            )
+        };
+        let full_drive_alerts: Vec<String> = summary
+            .drive_stats
+            .iter()
+            .filter_map(|st| {
+                let pct = st.disk_info.map(|d| d.used_percent())?;
+                (pct >= 90.0).then(|| format!("• Ổ {} sắp đầy ({pct:.0}%)", st.drive))
+            })
+            .collect();
+
+        let last_check = self
+            .data
+            .games
+            .iter()
+            .filter_map(|g| g.remote.as_ref().map(|r| r.checked_at))
+            .chain(self.data.last_auto_check_at)
+            .max();
+        let check_label = if self.is_checking_all {
+            "Đang kiểm tra cập nhật...".to_string()
+        } else if let Some(dt) = last_check {
+            format!("Kiểm tra lần cuối: {}", format_relative_time(dt))
+        } else {
+            "Chưa kiểm tra cập nhật".to_string()
+        };
+
         div()
             .flex()
             .flex_row()
@@ -1103,96 +1643,54 @@ impl GameVaultApp {
             .items_center()
             .justify_between()
             .gap_3()
+            .min_h(px(56.))
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
+                    .flex_col()
+                    .gap_1()
                     .min_w_0()
+                    .flex_1()
+                    .child(div().text_xl().font_bold().child("Tổng quan"))
                     .child(
                         div()
                             .flex()
+                            .flex_row()
+                            .flex_wrap()
                             .items_center()
-                            .justify_center()
-                            .size(px(38.))
-                            .rounded_xl()
-                            .bg(cx.theme().primary.opacity(0.14))
-                            .text_color(cx.theme().primary)
-                            .flex_shrink_0()
-                            .child(Icon::new(IconName::ChartPie).small()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(
+                            .gap_2()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(div().child(insight))
+                            .children(full_drive_alerts.into_iter().map(|alert| {
                                 div()
-                                    .text_lg()
-                                    .font_bold()
-                                    .truncate()
-                                    .child("Tổng quan & Thống kê"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                                    .font_medium()
+                                    .text_color(cx.theme().danger)
+                                    .child(alert)
+                            })),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .flex_shrink_0()
-                    .child(
-                        Button::new("dash-action-scan")
-                            .outline()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .loading(self.is_scanning)
-                            .label(if self.is_scanning {
-                                "Đang quét..."
-                            } else {
-                                "Quét ổ đĩa"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.run_scan(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("dash-action-check")
-                            .primary()
-                            .small()
-                            .icon(IconName::Search)
-                            .loading(self.is_checking_all)
-                            .label(if self.is_checking_all {
-                                "Đang kiểm tra..."
-                            } else {
-                                "Kiểm tra cập nhật"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.check_all_games(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("dash-action-cleaner")
-                            .outline()
-                            .small()
-                            .icon(IconName::Delete)
-                            .label("Dọn rác dung lượng")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Cleaner;
-                                cx.notify();
-                            })),
-                    ),
+                    .px_2p5()
+                    .py_1()
+                    .rounded_full()
+                    .bg(cx.theme().secondary.opacity(0.7))
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.is_checking_all {
+                        Spinner::new().small().color(cx.theme().primary).into_any_element()
+                    } else {
+                        Icon::new(IconName::RefreshCw).xsmall().into_any_element()
+                    })
+                    .child(check_label),
             )
             .into_any_element()
     }
@@ -1233,6 +1731,8 @@ impl GameVaultApp {
                     .p_3p5()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .cursor_pointer()
                     .hover(|s| s.border_color(cx.theme().primary.opacity(0.6)))
@@ -1380,6 +1880,8 @@ impl GameVaultApp {
                     .p_3p5()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .child(
                         div()
@@ -1433,6 +1935,8 @@ impl GameVaultApp {
                     .p_3p5()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .cursor_pointer()
                     .hover(|s| s.border_color(cx.theme().warning.opacity(0.6)))
@@ -1495,6 +1999,8 @@ impl GameVaultApp {
                     .p_3p5()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .when(has_unknown_ver, |el| {
                         let first_id = first_unknown_ver_id.clone();
@@ -1577,7 +2083,7 @@ impl GameVaultApp {
         total_size_bytes: u64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -1780,7 +2286,7 @@ impl GameVaultApp {
             .unwrap_or(1)
             .max(1);
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -1923,7 +2429,7 @@ impl GameVaultApp {
         recently_played: &[(String, String, u64, DateTime<Utc>)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -2047,7 +2553,7 @@ impl GameVaultApp {
     ) -> AnyElement {
         let max_secs = top_played.first().map(|(_, _, s)| *s).unwrap_or(1).max(1);
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -2224,7 +2730,7 @@ impl GameVaultApp {
         let preview = &updates_list[..total.min(preview_limit)];
         let remaining = total.saturating_sub(preview_limit);
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -2269,6 +2775,7 @@ impl GameVaultApp {
                             .icon(IconName::ArrowRight)
                             .label(format!("Xem tất cả ({total})"))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.updates_sub_tab = UpdatesSubTab::UpdateAvailable;
                                 this.active_tab = ActiveTab::Updates;
                                 cx.notify();
                             })),
@@ -2297,6 +2804,18 @@ impl GameVaultApp {
                                     let remote_txt = compact_version_short(
                                         remote_ver.as_deref().unwrap_or("Bản mới"),
                                     );
+                                    let drive_txt = game_opt.map(|g| format!("Ổ {}", g.drive));
+                                    let remote_info = game_opt.and_then(|g| g.remote.as_ref());
+                                    let source_name = remote_info
+                                        .map(|r| r.site_name.clone())
+                                        .filter(|s| !s.trim().is_empty());
+                                    let source_date = remote_info.map(|r| match r.effective_web_date() {
+                                        Some(dt) => format!(
+                                            "Đăng {}",
+                                            dt.with_timezone(&Local).format("%d/%m/%Y")
+                                        ),
+                                        None => format!("Kiểm tra {}", format_relative_time(r.checked_at)),
+                                    });
 
                                     div()
                                         .id(SharedString::from(format!("dash-upd-item-{idx}")))
@@ -2331,10 +2850,33 @@ impl GameVaultApp {
                                                 .gap_0p5()
                                                 .child(
                                                     div()
-                                                        .text_xs()
-                                                        .font_semibold()
-                                                        .truncate()
-                                                        .child(name.clone()),
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .text_xs()
+                                                                .font_semibold()
+                                                                .truncate()
+                                                                .child(name.clone()),
+                                                        )
+                                                        .when_some(drive_txt, |row, drv| {
+                                                            row.child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .px_1p5()
+                                                                    .py_0p5()
+                                                                    .rounded_md()
+                                                                    .bg(cx.theme().chart_1.opacity(0.14))
+                                                                    .text_xs()
+                                                                    .font_semibold()
+                                                                    .text_color(cx.theme().chart_1)
+                                                                    .child(drv),
+                                                            )
+                                                        }),
                                                 )
                                                 .child(
                                                     div()
@@ -2373,6 +2915,45 @@ impl GameVaultApp {
                                                         ),
                                                 ),
                                         )
+                                        // Right half: web source name + post date
+                                        .when(source_name.is_some() || source_date.is_some(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .items_end()
+                                                    .gap_0p5()
+                                                    .flex_shrink_0()
+                                                    .max_w(px(150.))
+                                                    .when_some(source_name.clone(), |col, site| {
+                                                        col.child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .max_w(px(150.))
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .child(
+                                                                    Icon::new(IconName::Globe)
+                                                                        .xsmall()
+                                                                        .text_color(cx.theme().muted_foreground),
+                                                                )
+                                                                .child(div().truncate().child(site)),
+                                                        )
+                                                    })
+                                                    .when_some(source_date.clone(), |col, date| {
+                                                        col.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(cx.theme().muted_foreground)
+                                                                .truncate()
+                                                                .child(date),
+                                                        )
+                                                    }),
+                                            )
+                                        })
                                         .child(
                                             Icon::new(IconName::ChevronRight)
                                                 .xsmall()
@@ -2404,6 +2985,7 @@ impl GameVaultApp {
                                 .text_color(cx.theme().foreground)
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.updates_sub_tab = UpdatesSubTab::UpdateAvailable;
                             this.active_tab = ActiveTab::Updates;
                             cx.notify();
                         }))
@@ -2422,7 +3004,7 @@ impl GameVaultApp {
     ) -> AnyElement {
         let denom = total_games.max(1) as f32;
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -2553,7 +3135,7 @@ impl GameVaultApp {
         let preview = &timeline[..timeline.len().min(preview_limit)];
         let remaining = total_history.saturating_sub(preview.len());
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -2568,7 +3150,7 @@ impl GameVaultApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                Icon::new(LucideIcon::CalendarClock)
+                                Icon::new(IconName::Calendar)
                                     .small()
                                     .text_color(cx.theme().success),
                             )
@@ -2840,7 +3422,7 @@ impl GameVaultApp {
             FeedSubTab::WebReleases => {
                 if self.is_loading_feed {
                     format!(
-                        "Đang kéo danh sách bài game mới nhất từ {enabled_sites_count} trang nguồn đang bật..."
+                        "Đang kéo bài game mới nhất từ {enabled_sites_count} trang nguồn đang bật..."
                     )
                 } else if let Some(report) = &self.release_feed {
                     let ok_sites = report
@@ -2849,40 +3431,58 @@ impl GameVaultApp {
                         .filter(|s| s.error.is_none())
                         .count();
                     format!(
-                        "{web_items_count} bài game mới từ {ok_sites}/{} nguồn • Tải lúc {}",
+                        "{web_items_count} bài mới từ {ok_sites}/{} nguồn · Tải {}",
                         report.site_statuses.len(),
                         format_relative_time(report.fetched_at)
                     )
                 } else {
                     format!(
-                        "Theo dõi toàn bộ game mới đăng & bản update trên {enabled_sites_count} trang web nguồn, tự đối chiếu với thư viện máy bạn"
+                        "Game mới đăng & bản update trên {enabled_sites_count} trang nguồn, tự đối chiếu với thư viện máy bạn"
                     )
                 }
             }
             FeedSubTab::Wishlist => {
                 if wishlist_count == 0 {
-                    "Ghim game hay từ Bảng tin web để theo dõi bản Update / DLC mới tự động"
-                        .to_string()
+                    "Ghim game hay từ Bảng tin để tự theo dõi bản Update / DLC mới".to_string()
                 } else if wishlist_new_count > 0 {
                     format!(
-                        "{wishlist_count} game chờ tải • {wishlist_new_count} game vừa có bài/bản mới trên web!"
+                        "{wishlist_count} game chờ tải · {wishlist_new_count} game vừa có bài/bản mới trên web!"
                     )
                 } else {
-                    format!(
-                        "{wishlist_count} game đang theo dõi chờ tải — tự báo khi có bản mới trên các trang nguồn"
-                    )
+                    format!("{wishlist_count} game đang chờ tải — tự báo khi có bản mới")
                 }
             }
             FeedSubTab::LocalHistory => format!(
-                "{local_events_count} mốc phát hiện & đồng bộ phiên bản của các game đã cài trên máy bạn"
+                "{local_events_count} mốc phát hiện & đồng bộ phiên bản của game đã cài trên máy"
             ),
         };
 
-        let (hero_accent, hero_title) = match sub_tab {
-            FeedSubTab::WebReleases => (cx.theme().primary, "Bảng tin trang nguồn"),
-            FeedSubTab::Wishlist => (cx.theme().warning, "Danh sách Chờ tải (Wishlist)"),
-            FeedSubTab::LocalHistory => (cx.theme().success, "Nhật ký cập nhật máy"),
-        };
+        // The ONE primary action of this page
+        let refresh_btn = Button::new("feed-refresh-web")
+            .primary()
+            .small()
+            .icon(IconName::RefreshCw)
+            .loading(self.is_loading_feed)
+            .disabled(enabled_sites_count == 0)
+            .label(if self.is_loading_feed {
+                "Đang tải..."
+            } else {
+                "Tải mới"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.fetch_release_feed(true, window, cx);
+            }))
+            .into_any_element();
+
+        let accent = cx.theme().primary;
+        let header = page_header(
+            IconName::Globe,
+            accent,
+            "Bảng tin web",
+            header_subtitle,
+            refresh_btn,
+            cx,
+        );
 
         div()
             .relative()
@@ -2902,257 +3502,20 @@ impl GameVaultApp {
                             .flex_col()
                             .gap_4()
                             .w_full()
-                            .max_w(px(1360.))
+                            .max_w(px(1160.))
                             .mx_auto()
-                            // Shared Hero Header Card with 3-mode Segmented Switcher
-                            .child(
-                                section_card(cx).child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_3()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .size(px(40.))
-                                                        .flex_shrink_0()
-                                                        .rounded_xl()
-                                                        .bg(hero_accent.opacity(0.14))
-                                                        .text_color(hero_accent)
-                                                        .child(match sub_tab {
-                                                            FeedSubTab::WebReleases => {
-                                                                Icon::new(LucideIcon::Rss)
-                                                                    .into_any_element()
-                                                            }
-                                                            FeedSubTab::Wishlist => {
-                                                                Icon::new(IconName::StarFill)
-                                                                    .into_any_element()
-                                                            }
-                                                            FeedSubTab::LocalHistory => {
-                                                                Icon::new(LucideIcon::CalendarClock)
-                                                                    .into_any_element()
-                                                            }
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_0p5()
-                                                        .min_w_0()
-                                                        .child(
-                                                            div()
-                                                                .text_base()
-                                                                .font_bold()
-                                                                .child(hero_title),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(
-                                                                    cx.theme().muted_foreground,
-                                                                )
-                                                                .truncate()
-                                                                .child(header_subtitle),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap_2()
-                                                .flex_shrink_0()
-                                                // 3-Mode Segmented Switcher: [Mới trên web | Chờ tải | Nhật ký máy]
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .gap_0p5()
-                                                        .p_0p5()
-                                                        .rounded_xl()
-                                                        .bg(cx.theme().secondary.opacity(0.85))
-                                                        .child(
-                                                            Button::new("feed-subtab-web")
-                                                                .xsmall()
-                                                                .when(
-                                                                    sub_tab
-                                                                        == FeedSubTab::WebReleases,
-                                                                    |b| b.primary(),
-                                                                )
-                                                                .when(
-                                                                    sub_tab
-                                                                        != FeedSubTab::WebReleases,
-                                                                    |b| b.ghost(),
-                                                                )
-                                                                .icon(Icon::new(LucideIcon::Rss))
-                                                                .label(if web_items_count > 0 {
-                                                                    format!(
-                                                                        "Mới trên web ({web_items_count})"
-                                                                    )
-                                                                } else {
-                                                                    "Mới trên web".to_string()
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    |this, _, window, cx| {
-                                                                        this.open_feed_tab(
-                                                                            FeedSubTab::WebReleases,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            Button::new("feed-subtab-wishlist")
-                                                                .xsmall()
-                                                                .when(
-                                                                    sub_tab == FeedSubTab::Wishlist,
-                                                                    |b| b.primary(),
-                                                                )
-                                                                .when(
-                                                                    sub_tab != FeedSubTab::Wishlist,
-                                                                    |b| b.ghost(),
-                                                                )
-                                                                .icon(
-                                                                    Icon::new(
-                                                                        if wishlist_new_count > 0 {
-                                                                            IconName::StarFill
-                                                                        } else {
-                                                                            IconName::Star
-                                                                        },
-                                                                    )
-                                                                    .when(
-                                                                        sub_tab
-                                                                            != FeedSubTab::Wishlist
-                                                                            && wishlist_new_count
-                                                                                > 0,
-                                                                        |ic| {
-                                                                            ic.text_color(
-                                                                                cx.theme().warning,
-                                                                            )
-                                                                        },
-                                                                    ),
-                                                                )
-                                                                .label(if wishlist_new_count > 0 {
-                                                                    format!(
-                                                                        "Chờ tải ({wishlist_count} • {wishlist_new_count} mới)"
-                                                                    )
-                                                                } else if wishlist_count > 0 {
-                                                                    format!(
-                                                                        "Chờ tải ({wishlist_count})"
-                                                                    )
-                                                                } else {
-                                                                    "Chờ tải".to_string()
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    |this, _, window, cx| {
-                                                                        this.open_feed_tab(
-                                                                            FeedSubTab::Wishlist,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            Button::new("feed-subtab-local")
-                                                                .xsmall()
-                                                                .when(
-                                                                    sub_tab
-                                                                        == FeedSubTab::LocalHistory,
-                                                                    |b| b.primary(),
-                                                                )
-                                                                .when(
-                                                                    sub_tab
-                                                                        != FeedSubTab::LocalHistory,
-                                                                    |b| b.ghost(),
-                                                                )
-                                                                .icon(Icon::new(
-                                                                    LucideIcon::CalendarClock,
-                                                                ))
-                                                                .label(if local_events_count > 0 {
-                                                                    format!(
-                                                                        "Nhật ký máy ({local_events_count})"
-                                                                    )
-                                                                } else {
-                                                                    "Nhật ký máy".to_string()
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    |this, _, window, cx| {
-                                                                        this.open_feed_tab(
-                                                                            FeedSubTab::LocalHistory,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        ),
-                                                )
-                                                // Contextual Primary Action
-                                                .child(match sub_tab {
-                                                    FeedSubTab::WebReleases
-                                                    | FeedSubTab::Wishlist => {
-                                                        Button::new("feed-refresh-web")
-                                                            .primary()
-                                                            .small()
-                                                            .icon(IconName::RefreshCw)
-                                                            .loading(self.is_loading_feed)
-                                                            .label(if self.is_loading_feed {
-                                                                "Đang tải..."
-                                                            } else {
-                                                                "Tải mới"
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.fetch_release_feed(
-                                                                        true, window, cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                            .into_any_element()
-                                                    }
-                                                    FeedSubTab::LocalHistory => {
-                                                        Button::new("hist-check-now")
-                                                            .primary()
-                                                            .small()
-                                                            .icon(IconName::Globe)
-                                                            .loading(self.is_checking_all)
-                                                            .label(if self.is_checking_all {
-                                                                "Đang kiểm tra..."
-                                                            } else {
-                                                                "Kiểm tra cập nhật"
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.check_all_games(
-                                                                        window, cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                            .into_any_element()
-                                                    }
-                                                }),
-                                        ),
-                                ),
+                            .child(header)
+                            .child(self.render_feed_segmented_tabs(
+                                web_items_count,
+                                wishlist_count,
+                                wishlist_new_count,
+                                local_events_count,
+                                cx,
+                            ))
+                            .when(
+                                sub_tab == FeedSubTab::WebReleases && enabled_sites_count > 0,
+                                |el| el.child(self.render_feed_source_radar(cx)),
                             )
-                            // Sub-tab body
                             .child(match sub_tab {
                                 FeedSubTab::WebReleases => self.render_web_release_feed_body(cx),
                                 FeedSubTab::Wishlist => self.render_wishlist_body(cx),
@@ -3164,11 +3527,417 @@ impl GameVaultApp {
             .into_any_element()
     }
 
+    /// Clear segmented tab bar: Mới trên web · Chờ tải · Nhật ký máy (N).
+    fn render_feed_segmented_tabs(
+        &self,
+        web_items_count: usize,
+        wishlist_count: usize,
+        wishlist_new_count: usize,
+        local_events_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sub_tab = self.feed_sub_tab;
+        let web_label = if web_items_count > 0 {
+            format!("Mới trên web ({web_items_count})")
+        } else {
+            "Mới trên web".to_string()
+        };
+        let wishlist_label = if wishlist_new_count > 0 {
+            format!("Chờ tải ({wishlist_count} · {wishlist_new_count} mới)")
+        } else if wishlist_count > 0 {
+            format!("Chờ tải ({wishlist_count})")
+        } else {
+            "Chờ tải".to_string()
+        };
+        let local_label = format!("Nhật ký máy ({local_events_count})");
+
+        let tabs: [(FeedSubTab, IconName, String, &'static str); 3] = [
+            (
+                FeedSubTab::WebReleases,
+                IconName::Globe,
+                web_label,
+                "feed-subtab-web",
+            ),
+            (
+                FeedSubTab::Wishlist,
+                if wishlist_new_count > 0 {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                },
+                wishlist_label,
+                "feed-subtab-wishlist",
+            ),
+            (
+                FeedSubTab::LocalHistory,
+                IconName::Calendar,
+                local_label,
+                "feed-subtab-local",
+            ),
+        ];
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .p_1()
+                    .rounded_xl()
+                    .bg(cx.theme().secondary.opacity(0.8))
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
+                    .children(tabs.into_iter().map(|(tab, icon, label, id)| {
+                        let is_active = sub_tab == tab;
+                        let warn_icon = tab == FeedSubTab::Wishlist && wishlist_new_count > 0;
+                        div()
+                            .id(id)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(is_active, |d| {
+                                d.bg(cx.theme().background)
+                                    .shadow_xs()
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
+                            })
+                            .when(!is_active, |d| {
+                                d.font_medium()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .hover(|s| s.bg(cx.theme().list_hover))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_feed_tab(tab, window, cx);
+                            }))
+                            .child(
+                                Icon::new(icon)
+                                    .xsmall()
+                                    .when(warn_icon, |ic| ic.text_color(cx.theme().warning))
+                                    .when(is_active && !warn_icon, |ic| {
+                                        ic.text_color(cx.theme().primary)
+                                    }),
+                            )
+                            .child(label)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Source Radar strip: configured web sources + live status + "Chỉ game tôi đang có" switch.
+    fn render_feed_source_radar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let report = self.release_feed.as_ref();
+        let active_site = self.feed_site_filter.clone();
+        let owned_only = self.feed_match_filter == FeedMatchFilter::OwnedOnly;
+        let is_loading = self.is_loading_feed;
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3p5()
+            .py_2p5()
+            .rounded_xl()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(card_hairline_border(self.data.dark_mode))
+            .shadow_xs()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::Globe).xsmall().text_color(cx.theme().primary))
+                            .child("Radar nguồn"),
+                    )
+                    .child(div().w(px(1.)).h(px(14.)).bg(cx.theme().border.opacity(0.6)))
+                    .children(
+                        self.data
+                            .sites
+                            .iter()
+                            .filter(|s| s.enabled)
+                            .enumerate()
+                            .map(|(i, site)| {
+                                let status = report.and_then(|r| {
+                                    r.site_statuses.iter().find(|st| {
+                                        st.site_id == site.id
+                                            || st.site_name.eq_ignore_ascii_case(&site.name)
+                                    })
+                                });
+                                let has_err = status.is_some_and(|st| st.error.is_some());
+                                let (dot, tail): (Hsla, String) = match status {
+                                    Some(st) if st.error.is_some() => {
+                                        (cx.theme().warning, "Bị chặn".to_string())
+                                    }
+                                    Some(st) => (cx.theme().success, st.count.to_string()),
+                                    None => (
+                                        cx.theme().muted_foreground,
+                                        (if is_loading { "…" } else { "Chưa tải" }).to_string(),
+                                    ),
+                                };
+                                let is_active = active_site
+                                    .as_deref()
+                                    .is_some_and(|c| c.eq_ignore_ascii_case(&site.name));
+                                let name_click = site.name.clone();
+
+                                div()
+                                    .id(SharedString::from(format!("feed-radar-site-{i}")))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_full()
+                                    .text_xs()
+                                    .font_medium()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        cx.theme().primary.opacity(0.4)
+                                    } else {
+                                        hsla(0., 0., 0., 0.)
+                                    })
+                                    .bg(if is_active {
+                                        cx.theme().primary.opacity(0.14)
+                                    } else {
+                                        cx.theme().secondary.opacity(0.75)
+                                    })
+                                    .text_color(if is_active {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().foreground
+                                    })
+                                    .hover(|s| s.bg(cx.theme().list_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this
+                                            .feed_site_filter
+                                            .as_deref()
+                                            .is_some_and(|c| c.eq_ignore_ascii_case(&name_click))
+                                        {
+                                            this.feed_site_filter = None;
+                                        } else {
+                                            this.feed_site_filter = Some(name_click.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if has_err {
+                                        Icon::new(IconName::TriangleAlert)
+                                            .xsmall()
+                                            .text_color(dot)
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(dot)
+                                            .into_any_element()
+                                    })
+                                    .child(site.name.clone())
+                                    .child(
+                                        div()
+                                            .text_color(if has_err {
+                                                cx.theme().warning
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            })
+                                            .child(tail),
+                                    )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("feed-radar-owned-only")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.feed_match_filter = if this.feed_match_filter == FeedMatchFilter::OwnedOnly {
+                            FeedMatchFilter::All
+                        } else {
+                            FeedMatchFilter::OwnedOnly
+                        };
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(if owned_only {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child("Chỉ game tôi đang có"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .when(owned_only, |d| d.justify_end())
+                            .w(px(30.))
+                            .h(px(18.))
+                            .px_0p5()
+                            .rounded_full()
+                            .bg(if owned_only {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground.opacity(0.35)
+                            })
+                            .child(
+                                div()
+                                    .size(px(14.))
+                                    .rounded_full()
+                                    .bg(hsla(0., 0., 1., 1.))
+                                    .shadow_xs(),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Skeleton preview of the feed card structure shown before the first load.
+    fn render_feed_preview_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
+        let samples: [(&'static str, &'static str, Hsla, &'static str); 3] = [
+            ("Bản mới cho bạn", "v1.4.2 → v1.5.0", cx.theme().warning, "Game bạn đang cài có bản vượt máy"),
+            ("Đã cài • Ổ G:", "v2.0.1", cx.theme().primary, "Khớp thư viện, đang là bản mới nhất"),
+            ("Game mới", "Build 15824", cx.theme().info, "Game vừa phát hành, chưa có trên máy"),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .max_w(px(640.))
+            .children(samples.into_iter().enumerate().map(|(i, (pill, ver, col, hint))| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .px_3p5()
+                    .py_2p5()
+                    .rounded_xl()
+                    .bg(cx.theme().background.opacity(0.55))
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
+                    .opacity(if i == 0 { 1.0 } else if i == 1 { 0.8 } else { 0.6 })
+                    .child(
+                        div()
+                            .w(px(60.))
+                            .h(px(34.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(col.opacity(0.18)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(140.))
+                                            .h(px(10.))
+                                            .rounded_full()
+                                            .bg(cx.theme().muted_foreground.opacity(0.28)),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(col.opacity(0.16))
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(col)
+                                            .child(pill),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(cx.theme().secondary)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(ver),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(hint),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .h(px(22.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(cx.theme().secondary),
+                    )
+            }))
+            .into_any_element()
+    }
+
     fn render_web_release_feed_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled_sites_count = self.data.sites.iter().filter(|s| s.enabled).count();
 
         if enabled_sites_count == 0 {
-            return section_card(cx)
+            return section_card(self.data.dark_mode, cx)
                 .items_center()
                 .py_12()
                 .gap_3()
@@ -3178,8 +3947,8 @@ impl GameVaultApp {
                         .items_center()
                         .justify_center()
                         .size(px(48.))
-                        .rounded_full()
-                        .bg(cx.theme().secondary)
+                        .rounded_2xl()
+                        .bg(cx.theme().primary.opacity(0.14))
                         .text_color(cx.theme().primary)
                         .child(Icon::new(IconName::Globe)),
                 )
@@ -3210,7 +3979,7 @@ impl GameVaultApp {
         }
 
         if self.is_loading_feed && self.release_feed.is_none() {
-            return section_card(cx)
+            return section_card(self.data.dark_mode, cx)
                 .items_center()
                 .py_12()
                 .gap_3()
@@ -3233,43 +4002,46 @@ impl GameVaultApp {
         }
 
         let Some(report) = &self.release_feed else {
-            return section_card(cx)
+            // Compact empty state (header already holds the single "Tải mới" action)
+            // + a crisp preview of how feed cards will look.
+            return section_card(self.data.dark_mode, cx)
                 .items_center()
-                .py_12()
-                .gap_3()
+                .py_8()
+                .gap_4()
                 .child(
                     div()
                         .flex()
+                        .flex_col()
                         .items_center()
-                        .justify_center()
-                        .size(px(48.))
-                        .rounded_full()
-                        .bg(cx.theme().secondary)
-                        .text_color(cx.theme().primary)
-                        .child(Icon::new(LucideIcon::Rss)),
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(44.))
+                                .rounded_2xl()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_color(cx.theme().primary)
+                                .child(Icon::new(IconName::Globe)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .child("Bảng tin chưa được tải"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .text_center()
+                                .child(format!(
+                                    "Bấm Tải mới ở góc trên để lấy game vừa đăng/cập nhật từ {enabled_sites_count} trang nguồn — mỗi bài sẽ hiển thị như bên dưới."
+                                )),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .child("Sẵn sàng tải bảng tin game mới nhất từ các trang nguồn"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Bấm Tải mới để lấy toàn bộ game vừa đăng/cập nhật trên các trang web bạn đang theo dõi."),
-                )
-                .child(
-                    Button::new("feed-first-load")
-                        .primary()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .label("Tải bảng tin ngay")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.fetch_release_feed(true, window, cx);
-                        })),
-                )
+                .child(self.render_feed_preview_skeleton(cx))
                 .into_any_element();
         };
 
@@ -3485,6 +4257,12 @@ impl GameVaultApp {
                     cx.theme().warning.opacity(0.06)
                 } else {
                     cx.theme().group_box
+                })
+                .border_1()
+                .border_color(if is_newer_owned {
+                    cx.theme().warning.opacity(0.22)
+                } else {
+                    card_hairline_border(self.data.dark_mode)
                 })
                 .shadow_xs()
                 .cursor_pointer()
@@ -3931,6 +4709,8 @@ impl GameVaultApp {
                             .p_3p5()
                             .rounded_xl()
                             .bg(cx.theme().group_box)
+                            .border_1()
+                            .border_color(card_hairline_border(self.data.dark_mode))
                             .shadow_xs()
                             .cursor_pointer()
                             .hover(|s| s.bg(cx.theme().list_hover))
@@ -4127,6 +4907,8 @@ impl GameVaultApp {
                     .p_3()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .child(
                         div()
@@ -4277,7 +5059,7 @@ impl GameVaultApp {
                                     }),
                             ),
                     )
-                    // Site status chips row
+                    // Result count (source chips now live in the Radar strip above)
                     .child(
                         div()
                             .flex()
@@ -4286,131 +5068,21 @@ impl GameVaultApp {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .id("feed-site-all")
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .font_medium()
-                                            .bg(if active_site.is_none() {
-                                                cx.theme().primary.opacity(0.16)
-                                            } else {
-                                                cx.theme().secondary.opacity(0.75)
-                                            })
-                                            .text_color(if active_site.is_none() {
-                                                cx.theme().primary
-                                            } else {
-                                                cx.theme().muted_foreground
-                                            })
-                                            .hover(|s| s.bg(cx.theme().list_hover))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.feed_site_filter = None;
-                                                cx.notify();
-                                            }))
-                                            .child(format!("Tất cả nguồn ({total_items})")),
-                                    )
-                                    .children(report.site_statuses.iter().enumerate().map(
-                                        |(s_idx, st)| {
-                                            let active = active_site.is_some_and(|c| {
-                                                c.eq_ignore_ascii_case(&st.site_name)
-                                            });
-                                            let has_err = st.error.is_some();
-                                            let dot_col = if has_err {
-                                                cx.theme().warning
-                                            } else {
-                                                site_dot_color(&st.site_name, cx)
-                                            };
-                                            let s_click = st.site_name.clone();
-
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "feed-site-st-{s_idx}"
-                                                )))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .px_2p5()
-                                                .py_1()
-                                                .rounded_full()
-                                                .cursor_pointer()
-                                                .text_xs()
-                                                .font_medium()
-                                                .bg(if active {
-                                                    dot_col.opacity(0.18)
-                                                } else if has_err {
-                                                    cx.theme().warning.opacity(0.10)
-                                                } else {
-                                                    cx.theme().secondary.opacity(0.75)
-                                                })
-                                                .text_color(if active || has_err {
-                                                    dot_col
-                                                } else {
-                                                    cx.theme().muted_foreground
-                                                })
-                                                .hover(|s| s.bg(cx.theme().list_hover))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if this
-                                                        .feed_site_filter
-                                                        .as_deref()
-                                                        .is_some_and(|c| {
-                                                            c.eq_ignore_ascii_case(&s_click)
-                                                        })
-                                                    {
-                                                        this.feed_site_filter = None;
-                                                    } else {
-                                                        this.feed_site_filter =
-                                                            Some(s_click.clone());
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(if has_err {
-                                                    Icon::new(IconName::TriangleAlert)
-                                                        .xsmall()
-                                                        .into_any_element()
-                                                } else {
-                                                    div()
-                                                        .size(px(6.))
-                                                        .rounded_full()
-                                                        .bg(dot_col)
-                                                        .into_any_element()
-                                                })
-                                                .child(st.site_name.clone())
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(if has_err {
-                                                            "Bị chặn".to_string()
-                                                        } else {
-                                                            st.count.to_string()
-                                                        }),
-                                                )
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .flex_shrink_0()
-                                    .child(format!("Hiển thị {filtered_count} / {total_items} bài")),
-                            ),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(match active_site {
+                                Some(site) => format!("Đang lọc nguồn: {site}"),
+                                None => format!(
+                                    "Tất cả nguồn · {} trang",
+                                    report.site_statuses.len()
+                                ),
+                            })
+                            .child(format!("Hiển thị {filtered_count} / {total_items} bài")),
                     ),
             )
             // 3. Chronological Web Release Feed (grouped by date bucket)
             .child(if dated_groups.is_empty() && undated_items.is_empty() {
-                section_card(cx)
+                section_card(self.data.dark_mode, cx)
                     .items_center()
                     .py_10()
                     .gap_2p5()
@@ -4454,15 +5126,8 @@ impl GameVaultApp {
                             }))
                             .into_any_element()
                     } else {
-                        Button::new("feed-empty-retry")
-                            .primary()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .label("Thử tải lại")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.fetch_release_feed(true, window, cx);
-                            }))
-                            .into_any_element()
+                        // Header already has the single "Tải mới" action — no duplicate retry here.
+                        div().into_any_element()
                     })
                     .into_any_element()
             } else {
@@ -4753,6 +5418,8 @@ impl GameVaultApp {
                                         .p_3p5()
                                         .rounded_xl()
                                         .bg(cx.theme().group_box)
+                                        .border_1()
+                                        .border_color(card_hairline_border(self.data.dark_mode))
                                         .shadow_xs()
                                         .cursor_pointer()
                                         .hover(|s| s.bg(cx.theme().list_hover))
@@ -4976,6 +5643,8 @@ impl GameVaultApp {
                                 .p_3()
                                 .rounded_xl()
                                 .bg(cx.theme().group_box)
+                                .border_1()
+                                .border_color(card_hairline_border(self.data.dark_mode))
                                 .shadow_xs()
                                 // Row 1: Range segmented pill + Sync status segmented pill + Search pill
                                 .child(
@@ -5281,7 +5950,7 @@ impl GameVaultApp {
                     })
                     // 4. Date-Grouped Timeline Feed (or clean empty state)
                     .child(if total_events == 0 {
-                        section_card(cx)
+                        section_card(self.data.dark_mode, cx)
                             .items_center()
                             .py_12()
                             .gap_3()
@@ -5294,7 +5963,7 @@ impl GameVaultApp {
                                     .rounded_full()
                                     .bg(cx.theme().secondary)
                                     .text_color(cx.theme().primary)
-                                    .child(Icon::new(LucideIcon::CalendarClock)),
+                                    .child(Icon::new(IconName::Calendar)),
                             )
                             .child(
                                 div()
@@ -5320,7 +5989,7 @@ impl GameVaultApp {
                             )
                             .into_any_element()
                     } else if grouped.is_empty() {
-                        section_card(cx)
+                        section_card(self.data.dark_mode, cx)
                             .items_center()
                             .py_10()
                             .gap_2p5()
@@ -5491,6 +6160,8 @@ impl GameVaultApp {
                                                             .py_2p5()
                                                             .rounded_xl()
                                                             .bg(cx.theme().group_box)
+                                                            .border_1()
+                                                            .border_color(card_hairline_border(self.data.dark_mode))
                                                             .shadow_xs()
                                                             .cursor_pointer()
                                                             .hover(|s| s.bg(cx.theme().list_hover))
@@ -5821,7 +6492,7 @@ impl GameVaultApp {
 
     fn render_wishlist_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.data.wishlist.is_empty() {
-            return section_card(cx)
+            return section_card(self.data.dark_mode, cx)
                 .items_center()
                 .py_12()
                 .gap_3()
@@ -5852,7 +6523,7 @@ impl GameVaultApp {
                     Button::new("wl-empty-go-web")
                         .primary()
                         .small()
-                        .icon(Icon::new(LucideIcon::Rss))
+                        .icon(Icon::new(IconName::Globe))
                         .label("Xem Bảng tin web")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_feed_tab(FeedSubTab::WebReleases, window, cx);
@@ -5900,6 +6571,8 @@ impl GameVaultApp {
                     .p_3()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .child(
                         div()
@@ -6270,7 +6943,7 @@ impl GameVaultApp {
                                                 )))
                                                 .ghost()
                                                 .xsmall()
-                                                .icon(Icon::new(LucideIcon::Trash))
+                                                .icon(Icon::new(IconName::CircleX))
                                                 .tooltip("Xóa khỏi danh sách Chờ tải")
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -6294,6 +6967,33 @@ impl GameVaultApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let subtitle = if self.is_cleaning_junk {
+            "Đang chuyển các mục đã chọn vào Thùng rác Windows...".to_string()
+        } else if let Some(report) = &self.cleaner_report {
+            format!(
+                "{} mục rác · {} nhóm game trùng · quét trong {} ms",
+                report.junk_items.len(),
+                report.duplicates.len(),
+                report.scanned_ms
+            )
+        } else {
+            "Giải phóng dung lượng an toàn: rác cài đặt, bản sao cũ, file nén thừa & game cài trùng".to_string()
+        };
+        let trailing = if self.is_scanning_junk || self.is_cleaning_junk {
+            Spinner::new().small().color(cx.theme().primary).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let accent = cx.theme().primary;
+        let header = page_header(
+            IconName::HardDrive,
+            accent,
+            "Dọn rác & Trùng lặp",
+            subtitle,
+            trailing,
+            cx,
+        );
+
         div()
             .relative()
             .flex_1()
@@ -6310,13 +7010,16 @@ impl GameVaultApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_5()
+                            .gap_4()
                             .w_full()
-                            .max_w(px(1360.))
+                            .max_w(px(1160.))
                             .mx_auto()
-                            // Header Card explaining safe Recycle Bin deletion
-                            .child(self.render_cleaner_header_card(cx))
-                            // Body: Scanning / Initial Empty / Report
+                            .child(header)
+                            // Action bar on top: summary + safety badge | drive filter + primary scan
+                            .child(self.render_cleaner_action_bar(cx))
+                            // 4 compact junk-group toggle cards
+                            .child(self.render_cleaner_kind_toggles(cx))
+                            // Body: Report / Scanning / Initial
                             .child(if let Some(report) = &self.cleaner_report {
                                 self.render_cleaner_report(report, cx)
                             } else if self.is_scanning_junk {
@@ -6330,115 +7033,415 @@ impl GameVaultApp {
             .into_any_element()
     }
 
-    fn render_cleaner_header_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        section_card(cx)
+    fn dash_game_drive_map(&self) -> HashMap<&str, &str> {
+        self.data
+            .games
+            .iter()
+            .map(|g| (g.id.as_str(), g.drive.as_str()))
+            .collect()
+    }
+
+    /// Whether a junk item is inside the current cleaner scope (enabled groups + drive filter).
+    fn dash_cleaner_in_scope(&self, item: &JunkItem, drive_by_game: &HashMap<&str, &str>) -> bool {
+        if !self.cleaner_enabled_kinds.contains(&item.kind) {
+            return false;
+        }
+        match self.cleaner_drive_filter.as_deref() {
+            None => true,
+            Some(drv) => drive_by_game
+                .get(item.game_id.as_str())
+                .is_some_and(|d| d.eq_ignore_ascii_case(drv)),
+        }
+    }
+
+    /// Drop selected junk ids outside the current scope so hidden items are never sent to the Recycle Bin.
+    fn dash_prune_cleaner_selection(&mut self) {
+        let Some(report) = &self.cleaner_report else {
+            return;
+        };
+        let drive_map: HashMap<String, String> = self
+            .data
+            .games
+            .iter()
+            .map(|g| (g.id.clone(), g.drive.clone()))
+            .collect();
+        let out_of_scope: Vec<String> = report
+            .junk_items
+            .iter()
+            .filter(|it| {
+                !self.cleaner_enabled_kinds.contains(&it.kind)
+                    || self.cleaner_drive_filter.as_deref().is_some_and(|drv| {
+                        !drive_map
+                            .get(&it.game_id)
+                            .is_some_and(|d| d.eq_ignore_ascii_case(drv))
+                    })
+            })
+            .map(|it| it.id.clone())
+            .collect();
+        for id in out_of_scope {
+            self.cleaner_selected_ids.remove(&id);
+        }
+    }
+
+    /// (icon, accent, title, tag, short hint) for each junk group.
+    fn dash_junk_kind_meta(
+        kind: JunkKind,
+        cx: &Context<Self>,
+    ) -> (IconName, Hsla, &'static str, &'static str, &'static str) {
+        match kind {
+            JunkKind::RedistFolder => (
+                IconName::FolderOpen,
+                cx.theme().chart_1,
+                "Thư mục cài đặt thừa",
+                "_CommonRedist",
+                "Redist, DirectX, VCRedist",
+            ),
+            JunkKind::OriginalBackup => (
+                IconName::Copy,
+                cx.theme().chart_2,
+                "Bản dự phòng cũ",
+                "_original",
+                "Backup gốc / crack cũ",
+            ),
+            JunkKind::LeftoverArchive => (
+                IconName::Inbox,
+                cx.theme().chart_5,
+                "File nén / ISO",
+                "≥ 50 MB",
+                ".rar .zip .7z .iso quên xóa",
+            ),
+            JunkKind::ForeignLanguagePack => (
+                IconName::Globe,
+                cx.theme().chart_3,
+                "Gói ngôn ngữ phụ",
+                "≥ 20 MB",
+                "Luôn giữ EN & VI",
+            ),
+        }
+    }
+
+    fn render_cleaner_action_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let drives: std::collections::BTreeSet<String> =
+            self.data.games.iter().map(|g| g.drive.clone()).collect();
+        let summary_txt = match self.cleaner_drive_filter.as_deref() {
+            Some(drv) => {
+                let (count, bytes) = self
+                    .data
+                    .games
+                    .iter()
+                    .filter(|g| g.drive.eq_ignore_ascii_case(drv))
+                    .fold((0usize, 0u64), |(c, b), g| {
+                        (c + 1, b.saturating_add(g.size_bytes.unwrap_or(0)))
+                    });
+                format!("Ổ {drv} • {count} game • {}", format_bytes(bytes))
+            }
+            None => {
+                let total: u64 = self.data.games.iter().filter_map(|g| g.size_bytes).sum();
+                format!("{} ổ đĩa • {}", drives.len(), format_bytes(total))
+            }
+        };
+        let none_enabled = self.cleaner_enabled_kinds.is_empty();
+        let busy = self.is_scanning_junk || self.is_cleaning_junk;
+        let active_drive = self.cleaner_drive_filter.clone();
+
+        let drive_chip = |id: SharedString,
+                          label: String,
+                          is_active: bool,
+                          value: Option<String>,
+                          cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .when(is_active, |d| {
+                    d.bg(cx.theme().background)
+                        .shadow_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                })
+                .when(!is_active, |d| {
+                    d.font_medium()
+                        .text_color(cx.theme().muted_foreground)
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cleaner_drive_filter = value.clone();
+                    this.dash_prune_cleaner_selection();
+                    cx.notify();
+                }))
+                .child(label)
+        };
+
+        let mut chips: Vec<AnyElement> = Vec::new();
+        chips.push(
+            drive_chip(
+                SharedString::from("cleaner-drv-all"),
+                "Tất cả ổ".to_string(),
+                active_drive.is_none(),
+                None,
+                &mut *cx,
+            )
+            .into_any_element(),
+        );
+        for (i, drv) in drives.iter().enumerate() {
+            let is_active = active_drive
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(drv));
+            chips.push(
+                drive_chip(
+                    SharedString::from(format!("cleaner-drv-{i}")),
+                    drv.clone(),
+                    is_active,
+                    Some(drv.clone()),
+                    &mut *cx,
+                )
+                .into_any_element(),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .rounded_xl()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(card_hairline_border(self.data.dark_mode))
+            .shadow_xs()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_semibold().truncate().child(summary_txt))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().success.opacity(0.12))
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().success)
+                            .child(Icon::new(IconName::CircleCheck).xsmall().text_color(cx.theme().success))
+                            .child("Giữ EN/VI · Qua Thùng rác Windows"),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(40.))
-                                    .rounded_xl()
-                                    .bg(cx.theme().primary.opacity(0.14))
-                                    .text_color(cx.theme().primary)
-                                    .flex_shrink_0()
-                                    .child(Icon::new(IconName::Delete).small()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_bold()
-                                            .truncate()
-                                            .child("Dọn rác dung lượng & Phát hiện Game trùng"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("An toàn qua Thùng rác Windows (Recycle Bin): mọi file và thư mục xóa đều có thể khôi phục lại bất cứ lúc nào."),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .when(self.is_scanning_junk, |el| {
-                                el.child(Spinner::new().small().color(cx.theme().primary))
-                            })
-                            .child(
-                                Button::new("cleaner-btn-scan")
-                                    .primary()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .loading(self.is_scanning_junk)
-                                    .disabled(self.is_scanning_junk || self.is_cleaning_junk)
-                                    .label(if self.is_scanning_junk {
-                                        "Đang quét..."
-                                    } else {
-                                        "Quét rác & Game trùng"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_cleaner_scan(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
                     .gap_2()
-                    .px_3p5()
-                    .py_2p5()
-                    .rounded_xl()
-                    .bg(cx.theme().info.opacity(0.11))
+                    .when(drives.len() > 1, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded_lg()
+                                .bg(cx.theme().secondary.opacity(0.85))
+                                .children(chips),
+                        )
+                    })
                     .child(
-                        Icon::new(IconName::Info)
-                            .small()
-                            .text_color(cx.theme().info),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child("Bảo vệ ngôn ngữ: Bộ quét tự động bỏ qua mọi tệp tiếng Anh (English) và tiếng Việt (Việt hóa). Không bao giờ xóa vĩnh viễn ngoài Thùng rác."),
+                        Button::new("cleaner-btn-scan")
+                            .primary()
+                            .icon(IconName::Search)
+                            .loading(self.is_scanning_junk)
+                            .disabled(busy || none_enabled || self.data.games.is_empty())
+                            .label(if self.is_scanning_junk {
+                                "Đang quét..."
+                            } else {
+                                "Quét dọn rác ngay"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_cleaner_scan(window, cx);
+                            })),
                     ),
             )
             .into_any_element()
     }
 
+    /// 4 compact toggle cards (click to enable/disable a junk group in `cleaner_enabled_kinds`).
+    fn render_cleaner_kind_toggles(&self, cx: &mut Context<Self>) -> AnyElement {
+        let hairline = card_hairline_border(self.data.dark_mode);
+        let drive_map = self.dash_game_drive_map();
+        let stats: Option<HashMap<JunkKind, (usize, u64)>> = self.cleaner_report.as_ref().map(|r| {
+            let mut m: HashMap<JunkKind, (usize, u64)> = HashMap::new();
+            for it in &r.junk_items {
+                let drive_ok = self.cleaner_drive_filter.as_deref().is_none_or(|drv| {
+                    drive_map
+                        .get(it.game_id.as_str())
+                        .is_some_and(|d| d.eq_ignore_ascii_case(drv))
+                });
+                if drive_ok {
+                    let e = m.entry(it.kind).or_insert((0, 0));
+                    e.0 += 1;
+                    e.1 = e.1.saturating_add(it.size_bytes);
+                }
+            }
+            m
+        });
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_3()
+            .children(ALL_JUNK_KINDS.iter().enumerate().map(|(k_idx, &kind)| {
+                let (icon, accent, title, tag, hint) = Self::dash_junk_kind_meta(kind, cx);
+                let is_on = self.cleaner_enabled_kinds.contains(&kind);
+                let detail = match &stats {
+                    Some(m) => {
+                        let (count, bytes) = m.get(&kind).copied().unwrap_or((0, 0));
+                        if count > 0 {
+                            format!("{count} mục · {}", format_bytes(bytes))
+                        } else {
+                            "Sạch".to_string()
+                        }
+                    }
+                    None => hint.to_string(),
+                };
+
+                div()
+                    .id(SharedString::from(format!("cleaner-kind-toggle-{k_idx}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .px_3()
+                    .py_2p5()
+                    .rounded_xl()
+                    .bg(if is_on {
+                        cx.theme().group_box
+                    } else {
+                        cx.theme().secondary.opacity(0.45)
+                    })
+                    .border_1()
+                    .border_color(if is_on { accent.opacity(0.45) } else { hairline })
+                    .when(is_on, |d| d.shadow_xs())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.cleaner_enabled_kinds.remove(&kind) {
+                            this.cleaner_enabled_kinds.insert(kind);
+                        } else if this.cleaner_kind_filter == Some(kind) {
+                            this.cleaner_kind_filter = None;
+                        }
+                        this.dash_prune_cleaner_selection();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(30.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(if is_on {
+                                accent.opacity(0.16)
+                            } else {
+                                cx.theme().secondary
+                            })
+                            .text_color(if is_on {
+                                accent
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(Icon::new(icon).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .truncate()
+                                            .text_color(if is_on {
+                                                cx.theme().foreground
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            })
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(cx.theme().secondary)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(tag),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(detail),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .when(is_on, |d| {
+                                d.bg(cx.theme().success).child(
+                                    Icon::new(IconName::Check)
+                                        .xsmall()
+                                        .text_color(hsla(0., 0., 1., 1.)),
+                                )
+                            })
+                            .when(!is_on, |d| {
+                                d.border_1().border_color(cx.theme().muted_foreground.opacity(0.5))
+                            }),
+                    )
+            }))
+            .into_any_element()
+    }
+
     fn render_cleaner_scanning_state(&self, cx: &mut Context<Self>) -> AnyElement {
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .items_center()
             .justify_center()
             .py_10()
@@ -6463,207 +7466,47 @@ impl GameVaultApp {
     }
 
     fn render_cleaner_initial_state(&self, cx: &mut Context<Self>) -> AnyElement {
-        let info_tile = |icon: IconName,
-                         accent: Hsla,
-                         title: &'static str,
-                         tag: &'static str,
-                         desc: &'static str,
-                         cx: &Context<Self>| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .gap_2()
-                .p_4()
-                .rounded_xl()
-                .bg(cx.theme().secondary.opacity(0.75))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(28.))
-                                        .flex_shrink_0()
-                                        .rounded_lg()
-                                        .bg(accent.opacity(0.16))
-                                        .text_color(accent)
-                                        .child(Icon::new(icon).xsmall()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .truncate()
-                                        .child(title),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_md()
-                                .bg(cx.theme().group_box)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tag),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(desc),
-                )
-        };
-
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
+            .flex_row()
             .items_center()
-            .p_6()
-            .gap_5()
+            .gap_4()
+            .px_5()
+            .py_5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(44.))
+                    .flex_shrink_0()
+                    .rounded_2xl()
+                    .bg(cx.theme().primary.opacity(0.14))
+                    .text_color(cx.theme().primary)
+                    .child(Icon::new(IconName::HardDrive)),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .max_w(px(620.))
+                    .gap_1()
+                    .min_w_0()
+                    .flex_1()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(48.))
-                            .rounded_2xl()
-                            .bg(cx.theme().primary.opacity(0.14))
-                            .text_color(cx.theme().primary)
-                            .child(Icon::new(IconName::HardDrive)),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_bold()
-                            .child("Sẵn sàng giải phóng hàng chục GB dung lượng ổ đĩa"),
+                            .text_sm()
+                            .font_semibold()
+                            .child(if self.data.games.is_empty() {
+                                "Chưa có game nào để quét — thêm thư mục game trước nhé."
+                            } else {
+                                "Chọn nhóm rác ở trên rồi bấm “Quét dọn rác ngay”"
+                            }),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .text_center()
-                            .child("Quét song song đa luồng toàn bộ thư viện để dọn an toàn 4 nhóm tệp thừa và phát hiện bản cài trùng giữa các ổ đĩa."),
+                            .child("Quét đa luồng toàn bộ thư viện. Cộng thêm: tự phát hiện game cài trùng giữa các ổ đĩa (so khớp Steam AppID & tên chuẩn hóa). Không có gì bị xóa cho tới khi bạn xác nhận."),
                     ),
-            )
-            // Spacious 2x2 Bento Grid (zero text overflow across cards!)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .w_full()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_3()
-                            .w_full()
-                            .child(info_tile(
-                                IconName::FolderOpen,
-                                cx.theme().primary,
-                                "Thư mục cài đặt thừa",
-                                "_CommonRedist",
-                                "Quét _CommonRedist, Redist, DirectX, VCRedist, DotNet và Prerequisites không còn cần sau khi đã cài game.",
-                                cx,
-                            ))
-                            .child(info_tile(
-                                IconName::File,
-                                cx.theme().warning,
-                                "Bản sao dự phòng cũ",
-                                "_original",
-                                "Tìm thư mục _original, _original files, backup_crack có thể dọn gọn nếu game đang chạy ổn định.",
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_3()
-                            .w_full()
-                            .child(info_tile(
-                                IconName::Inbox,
-                                cx.theme().danger,
-                                "File nén / ISO quên xóa",
-                                "≥ 50 MB",
-                                "Phát hiện tệp .rar, .zip, .7z, .iso dung lượng lớn bị bỏ quên ngay bên trong thư mục game sau khi giải nén.",
-                                cx,
-                            ))
-                            .child(info_tile(
-                                IconName::Globe,
-                                cx.theme().info,
-                                "Gói ngôn ngữ phụ",
-                                "≥ 20 MB",
-                                "Tìm gói âm thanh/ngôn ngữ nước ngoài dư thừa (Đức, Pháp, Nhật, Nga...). Luôn giữ nguyên tiếng Anh & tiếng Việt.",
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2p5()
-                    .w_full()
-                    .px_3p5()
-                    .py_2p5()
-                    .rounded_xl()
-                    .bg(cx.theme().warning.opacity(0.11))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .small()
-                            .text_color(cx.theme().warning),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .child("Cộng thêm: Tự động phát hiện Game cài trùng lặp giữa các ổ đĩa (so khớp Steam AppID và tên game chuẩn hóa)."),
-                    ),
-            )
-            .child(
-                Button::new("cleaner-btn-start-now")
-                    .primary()
-                    .icon(IconName::Search)
-                    .disabled(self.data.games.is_empty())
-                    .label(if self.data.games.is_empty() {
-                        "Chưa có game nào để quét"
-                    } else {
-                        "Bắt đầu quét ngay"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_cleaner_scan(window, cx);
-                    })),
             )
             .into_any_element()
     }
@@ -6673,22 +7516,28 @@ impl GameVaultApp {
         report: &crate::cleaner::CleanerReport,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let total_reclaimable = report
-            .total_junk_bytes
-            .saturating_add(report.total_duplicate_reclaimable_bytes);
+        let drive_map = self.dash_game_drive_map();
+        let scoped: Vec<&JunkItem> = report
+            .junk_items
+            .iter()
+            .filter(|it| self.dash_cleaner_in_scope(it, &drive_map))
+            .collect();
+        let scoped_junk_bytes: u64 = scoped.iter().map(|it| it.size_bytes).sum();
+        let total_reclaimable =
+            scoped_junk_bytes.saturating_add(report.total_duplicate_reclaimable_bytes);
 
         let mut selected_count = 0usize;
         let mut selected_bytes = 0u64;
-        for item in &report.junk_items {
+        for item in &scoped {
             if self.cleaner_selected_ids.contains(&item.id) {
                 selected_count += 1;
                 selected_bytes = selected_bytes.saturating_add(item.size_bytes);
             }
         }
 
-        let filtered_items: Vec<&JunkItem> = report
-            .junk_items
+        let filtered_items: Vec<&JunkItem> = scoped
             .iter()
+            .copied()
             .filter(|item| {
                 self.cleaner_kind_filter
                     .map_or(true, |kind| item.kind == kind)
@@ -6698,13 +7547,19 @@ impl GameVaultApp {
         div()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap_4()
+            // Reclaimable share bar by junk group
+            .child(self.render_cleaner_reclaim_breakdown(
+                &scoped,
+                report.total_duplicate_reclaimable_bytes,
+                cx,
+            ))
             // Summary KPI Strip
             .child(self.render_cleaner_kpi_strip(
                 total_reclaimable,
-                report.total_junk_bytes,
+                scoped_junk_bytes,
                 report.total_duplicate_reclaimable_bytes,
-                report.junk_items.len(),
+                scoped.len(),
                 report.duplicates.len(),
                 report.scanned_ms,
                 selected_count,
@@ -6721,12 +7576,138 @@ impl GameVaultApp {
             })
             // Junk Items Section
             .child(self.render_junk_items_section(
-                report,
+                &scoped,
                 &filtered_items,
                 selected_count,
                 selected_bytes,
                 cx,
             ))
+            .into_any_element()
+    }
+
+    /// Segmented share bar of reclaimable space per junk group (+ duplicates).
+    fn render_cleaner_reclaim_breakdown(
+        &self,
+        scoped: &[&JunkItem],
+        dup_bytes: u64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut segments: Vec<(&'static str, u64, usize, Hsla)> = ALL_JUNK_KINDS
+            .iter()
+            .map(|&kind| {
+                let (_, accent, title, _, _) = Self::dash_junk_kind_meta(kind, cx);
+                let (count, bytes) = scoped
+                    .iter()
+                    .filter(|it| it.kind == kind)
+                    .fold((0usize, 0u64), |(c, b), it| (c + 1, b.saturating_add(it.size_bytes)));
+                (title, bytes, count, accent)
+            })
+            .collect();
+        if dup_bytes > 0 {
+            segments.push(("Game cài trùng", dup_bytes, 0, cx.theme().chart_4));
+        }
+        let total: u64 = segments.iter().map(|(_, b, _, _)| *b).sum();
+        let denom = total.max(1) as f32;
+
+        section_card(self.data.dark_mode, cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::ChartPie).small().text_color(cx.theme().chart_1))
+                            .child(div().text_sm().font_semibold().child("Tỷ trọng dung lượng thu hồi")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .text_color(if total > 0 {
+                                cx.theme().success
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(format_bytes(total)),
+                    ),
+            )
+            .child(if total == 0 {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::CircleCheck).xsmall().text_color(cx.theme().success))
+                    .child("Không có dung lượng nào cần thu hồi trong phạm vi đang chọn.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .h(px(12.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(cx.theme().secondary)
+                            .gap_0p5()
+                            .children(segments.iter().filter(|(_, b, _, _)| *b > 0).map(
+                                |(_, bytes, _, col)| {
+                                    let frac = (*bytes as f32 / denom).clamp(0.02, 1.0);
+                                    div().h_full().w(relative(frac)).bg(*col)
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .children(segments.iter().filter(|(_, b, _, _)| *b > 0).map(
+                                |(label, bytes, count, col)| {
+                                    let pct = *bytes as f32 / denom * 100.0;
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .child(div().size(px(8.)).rounded_full().bg(*col))
+                                        .child(
+                                            div()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(*label),
+                                        )
+                                        .child(div().font_semibold().child(format_bytes(*bytes)))
+                                        .child(
+                                            div()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(if *count > 0 {
+                                                    format!("· {count} mục · {pct:.0}%")
+                                                } else {
+                                                    format!("· {pct:.0}%")
+                                                }),
+                                        )
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            })
             .into_any_element()
     }
 
@@ -6757,6 +7738,8 @@ impl GameVaultApp {
                 .p_3p5()
                 .rounded_xl()
                 .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(card_hairline_border(self.data.dark_mode))
                 .shadow_xs()
                 .child(
                     div()
@@ -6839,7 +7822,7 @@ impl GameVaultApp {
         total_dup_reclaimable: u64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             .child(
                 div()
                     .flex()
@@ -7025,6 +8008,8 @@ impl GameVaultApp {
                                                     .py_2()
                                                     .rounded_xl()
                                                     .bg(cx.theme().group_box)
+                                                    .border_1()
+                                                    .border_color(card_hairline_border(self.data.dark_mode))
                                                     .shadow_xs()
                                                     .hover(|s| s.bg(cx.theme().list_hover))
                                                     .child(
@@ -7162,7 +8147,7 @@ impl GameVaultApp {
                                                                     })
                                                                     .child(
                                                                         Icon::new(
-                                                                            LucideIcon::CalendarClock,
+                                                                            IconName::Calendar,
                                                                         )
                                                                         .xsmall(),
                                                                     )
@@ -7285,7 +8270,7 @@ impl GameVaultApp {
                                                                             ))
                                                                             .child(
                                                                                 Icon::new(
-                                                                                    LucideIcon::Trash,
+                                                                                    IconName::CircleX,
                                                                                 )
                                                                                 .xsmall(),
                                                                             )
@@ -7318,13 +8303,14 @@ impl GameVaultApp {
 
     fn render_junk_items_section(
         &self,
-        report: &crate::cleaner::CleanerReport,
+        scoped: &[&JunkItem],
         filtered_items: &[&JunkItem],
         selected_count: usize,
         selected_bytes: u64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current_filter = self.cleaner_kind_filter;
+        let visible_ids: Vec<String> = filtered_items.iter().map(|it| it.id.clone()).collect();
         let clean_btn_label = if self.is_cleaning_junk {
             "Đang chuyển vào Thùng rác...".to_string()
         } else if selected_count == 0 {
@@ -7336,7 +8322,7 @@ impl GameVaultApp {
             )
         };
 
-        section_card(cx)
+        section_card(self.data.dark_mode, cx)
             // Header
             .child(
                 div()
@@ -7363,7 +8349,7 @@ impl GameVaultApp {
                                     .font_semibold()
                                     .child(format!(
                                         "Danh sách file & thư mục rác ({})",
-                                        report.junk_items.len()
+                                        scoped.len()
                                     )),
                             ),
                     )
@@ -7374,7 +8360,7 @@ impl GameVaultApp {
                             .child(format!(
                                 "Hiển thị {} / {} mục",
                                 filtered_items.len(),
-                                report.junk_items.len()
+                                scoped.len()
                             )),
                     ),
             )
@@ -7410,14 +8396,10 @@ impl GameVaultApp {
                                 this.cleaner_kind_filter = None;
                                 cx.notify();
                             }))
-                            .child(format!("Tất cả ({})", report.junk_items.len())),
+                            .child(format!("Tất cả ({})", scoped.len())),
                     )
-                    .children(ALL_JUNK_KINDS.iter().enumerate().map(|(k_idx, &kind)| {
-                        let count = report
-                            .junk_items
-                            .iter()
-                            .filter(|item| item.kind == kind)
-                            .count();
+                    .children(ALL_JUNK_KINDS.iter().filter(|k| self.cleaner_enabled_kinds.contains(*k)).enumerate().map(|(k_idx, &kind)| {
+                        let count = scoped.iter().filter(|item| item.kind == kind).count();
                         let active = current_filter == Some(kind);
                         div()
                             .id(SharedString::from(format!("cleaner-filter-{k_idx}")))
@@ -7446,7 +8428,7 @@ impl GameVaultApp {
                     })),
             )
             // Selection action bar (borderless layered Bento strip)
-            .when(!report.junk_items.is_empty(), |el| {
+            .when(!scoped.is_empty(), |el| {
                 el.child(
                     div()
                         .flex()
@@ -7475,7 +8457,11 @@ impl GameVaultApp {
                                         .label("Chọn tất cả")
                                         .disabled(filtered_items.is_empty() || self.is_cleaning_junk)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_cleaner_by_kind(current_filter, true, cx);
+                                            // Only select what is visible in the current scope.
+                                            for id in &visible_ids {
+                                                this.cleaner_selected_ids.insert(id.clone());
+                                            }
+                                            cx.notify();
                                         })),
                                 )
                                 .child(
@@ -7499,18 +8485,19 @@ impl GameVaultApp {
                             Button::new("cleaner-btn-clean-selected")
                                 .danger()
                                 .small()
-                                .icon(Icon::new(LucideIcon::Trash))
+                                .icon(Icon::new(IconName::CircleX))
                                 .loading(self.is_cleaning_junk)
                                 .disabled(selected_count == 0 || self.is_cleaning_junk)
                                 .label(clean_btn_label)
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dash_prune_cleaner_selection();
                                     this.clean_selected_junk(window, cx);
                                 })),
                         ),
                 )
             })
             // Filtered list or clean empty state
-            .child(if report.junk_items.is_empty() {
+            .child(if scoped.is_empty() {
                 div()
                     .flex()
                     .flex_col()

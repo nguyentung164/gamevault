@@ -474,14 +474,25 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     c.cyan = info;
     c.cyan_light = bg.blend(info.opacity(0.8));
 
+    // Distinct high-contrast chart palette (never blends primary & info together, e.g. on Nord)
+    let chart_purple = if is_dark { hex(0xb48ead) } else { hex(0x7c3aed) };
     c.chart_1 = primary;
-    c.chart_2 = info;
-    c.chart_3 = success;
-    c.chart_4 = warning;
+    c.chart_2 = warning;
+    c.chart_3 = chart_purple;
+    c.chart_4 = success;
     c.chart_5 = danger;
     c.chart_bullish = success;
     c.chart_bearish = danger;
     c.chart_grid = border.opacity(0.6);
+}
+
+/// Consistent subtle hairline border for elevated Bento cards (Linear/Raycast depth).
+pub fn card_hairline_border(is_dark: bool) -> Hsla {
+    if is_dark {
+        hsla(0., 0., 1.0, 0.075)
+    } else {
+        hsla(0., 0., 0.0, 0.08)
+    }
 }
 
 /// Apply one of GameVault's curated themes + selected UI font & font size to GPUI's global `Theme`.

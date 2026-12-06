@@ -4,8 +4,8 @@ use crate::models::{
     GameEntry, ThemePreset, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFont, UpdateStatus, ViewMode,
     clamp_ui_font_size, format_bytes,
 };
-use crate::themes::theme_swatch_color;
-use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp};
+use crate::themes::{card_hairline_border, theme_swatch_color};
+use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp, SettingsSection};
 use crate::ui_sections::{compact_version_short, render_game_mini_banner};
 use chrono::Local;
 use gpui_kit::component::{
@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, black, div, prelude::FluentBuilder as _, px, rgb,
+    Window, black, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 
 #[derive(Clone, Copy)]
@@ -441,120 +441,750 @@ impl GameVaultApp {
         )
     }
 
-    /// Full Settings & Themes workspace tab (`ActiveTab::Settings`).
+    /// Full Settings workspace tab (`ActiveTab::Settings`) — 2-column Raycast/Linear layout:
+    /// unified 56px PageHeader (title + search) · sticky section index (left) · section content (right).
     pub fn render_settings_view(
         &self,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current_preset = self.data.theme_preset;
-        let current_font = self.data.ui_font;
-        let current_font_size = clamp_ui_font_size(self.data.ui_font_size_px);
-        let preferred_hosts = self.data.host_prefs.preferred_order.clone();
-        let total_preferred = preferred_hosts.len();
-        let hidden_hosts = self.data.host_prefs.hidden_hosts.clone();
-        let current_dl_cmd = self.data.host_prefs.external_downloader_cmd.trim().to_string();
-        let auto_watch = self.data.auto_watch_folders;
-        let auto_interval = self.data.auto_check_interval_hours;
-        let inspector_w = self.data.inspector_width_px.unwrap_or(420.0);
-        let has_custom_inspector_w = self.data.inspector_width_px.is_some();
-        let sites_count = self.data.sites.len();
-        let collections = self.data.custom_collections.clone();
+        let hairline = card_hairline_border(self.data.dark_mode);
+        let active_section = self.settings_section;
+        let query = self.settings_search_query.trim().to_string();
+        let query_folded = fold_vietnamese(&query);
+        let searching = !query_folded.is_empty();
 
-        let render_theme_row = |group_title: &'static str,
-                                icon: IconName,
-                                presets: &[ThemePreset],
-                                cx: &mut Context<Self>| {
+        // ── Unified PageHeader (56px): single "Cài đặt" title + subtitle · settings search ──
+        let page_header = div()
+            .w_full()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(hairline)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(1160.))
+                    .mx_auto()
+                    .h(px(56.))
+                    .px_5()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_bold()
+                                    .text_color(cx.theme().foreground)
+                                    .child("Cài đặt"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child("Giao diện, tải xuống, quét thư viện, khay hệ thống và cập nhật ứng dụng"),
+                            ),
+                    )
+                    .child(
+                        div().w(px(300.)).flex_shrink_0().child(
+                            Input::new(&self.settings_search_input)
+                                .small()
+                                .cleanable(true)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .xsmall()
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
+                        ),
+                    ),
+            );
+
+        // ── Left column: fixed section index (pill bar 3px primary on the active item) ──
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .w(px(190.))
+            .flex_shrink_0()
+            .pt_4()
+            .children(SettingsSection::ALL.into_iter().enumerate().map(|(idx, section)| {
+                let is_active = !searching && section == active_section;
+                let match_count = if searching {
+                    SettingsItem::ALL
+                        .iter()
+                        .filter(|it| it.section() == section && it.matches(&query_folded))
+                        .count()
+                } else {
+                    0
+                };
+                div()
+                    .id(SharedString::from(format!("settings-nav-{idx}")))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(32.))
+                    .pl_3()
+                    .pr_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .text_sm()
+                    .when(is_active, |el| {
+                        el.bg(cx.theme().primary.opacity(0.14))
+                            .text_color(cx.theme().foreground)
+                            .font_semibold()
+                    })
+                    .when(!is_active, |el| {
+                        el.text_color(cx.theme().muted_foreground).hover(|s| {
+                            s.bg(cx.theme().list_hover).text_color(cx.theme().foreground)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_nav_select_section(section, window, cx);
+                    }))
+                    .when(is_active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(7.))
+                                .w(px(3.))
+                                .h(px(18.))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
+                    })
+                    .child(
+                        Icon::new(settings_section_icon(section))
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(if is_active {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(section.label()))
+                    .when(match_count > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .rounded_full()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().primary)
+                                .child(match_count.to_string()),
+                        )
+                    })
+            }));
+
+        // ── Right column content ──
+        let content: AnyElement = if searching {
+            let matched: Vec<SettingsItem> = SettingsItem::ALL
+                .into_iter()
+                .filter(|it| it.matches(&query_folded))
+                .collect();
+            if matched.is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_12()
+                    .child(
+                        Icon::new(IconName::Search)
+                            .large()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(cx.theme().foreground)
+                            .child(format!("Không có mục cài đặt nào khớp \"{query}\"")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Thử từ khóa khác như \"theme\", \"font\", \"host\", \"khay\", \"cập nhật\"…"),
+                    )
+                    .into_any_element()
+            } else {
+                let total = matched.len();
+                let mut col = div().flex().flex_col().gap_5().w_full().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_semibold()
+                                .text_color(cx.theme().foreground)
+                                .child("Kết quả tìm kiếm"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{total} mục khớp \"{query}\" trên tất cả các nhóm")),
+                        ),
+                );
+                for (sec_idx, section) in SettingsSection::ALL.into_iter().enumerate() {
+                    let items: Vec<SettingsItem> = matched
+                        .iter()
+                        .copied()
+                        .filter(|it| it.section() == section)
+                        .collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let rendered: Vec<AnyElement> = items
+                        .into_iter()
+                        .map(|it| self.render_settings_item(it, cx))
+                        .collect();
+                    col = col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(Icon::new(settings_section_icon(section)).xsmall())
+                                            .child(section.label()),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "settings-open-sec-{sec_idx}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::ArrowRight)
+                                        .label("Mở nhóm")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.settings_nav_select_section(section, window, cx);
+                                        })),
+                                    ),
+                            )
+                            .child(settings_group_card(rendered, hairline, cx)),
+                    );
+                }
+                col.into_any_element()
+            }
+        } else {
+            let items: Vec<AnyElement> = SettingsItem::ALL
+                .into_iter()
+                .filter(|it| it.section() == active_section)
+                .map(|it| self.render_settings_item(it, cx))
+                .collect();
             div()
                 .flex()
                 .flex_col()
-                .gap_1p5()
+                .gap_4()
+                .w_full()
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Icon::new(icon).xsmall())
-                        .child(group_title),
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(32.))
+                                .flex_shrink_0()
+                                .rounded_lg()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_color(cx.theme().primary)
+                                .child(Icon::new(settings_section_icon(active_section)).small()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_semibold()
+                                        .text_color(cx.theme().foreground)
+                                        .child(active_section.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(settings_section_desc(active_section)),
+                                ),
+                        ),
                 )
-                .child(
+                .child(settings_group_card(items, hairline, cx))
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(page_header)
+            .child(
+                div().flex_1().min_h_0().w_full().child(
+                    div()
+                        .h_full()
+                        .w_full()
+                        .max_w(px(1160.))
+                        .mx_auto()
+                        .px_5()
+                        .flex()
+                        .flex_row()
+                        .gap_6()
+                        .child(nav)
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(
+                                    div()
+                                        .id("settings-scroll")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.settings_scroll)
+                                        .pt_4()
+                                        .pb_8()
+                                        .pr_3()
+                                        .child(div().w_full().max_w(px(880.)).child(content)),
+                                )
+                                .vertical_scrollbar(&self.settings_scroll),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Select a settings section from the left index (clears any active settings search).
+    fn settings_nav_select_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_section = section;
+        if !self.settings_search_query.is_empty() {
+            self.settings_search_query.clear();
+            self.settings_search_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.settings_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// Render one settings entry (row or block) — shared by section view and search results.
+    fn render_settings_item(&self, item: SettingsItem, cx: &mut Context<Self>) -> AnyElement {
+        let hairline = card_hairline_border(self.data.dark_mode);
+        let games_len = self.data.games.len();
+        match item {
+            // ───────────────────────────── Giao diện ─────────────────────────────
+            SettingsItem::LivePreview => {
+                let update_count = self
+                    .data
+                    .games
+                    .iter()
+                    .filter(|g| matches!(g.status, UpdateStatus::UpdateAvailable))
+                    .count();
+                let sample = self.data.games.first().cloned();
+                let caption = format!(
+                    "Dữ liệu thật từ thư viện của bạn • {} • {} • {}px",
+                    self.data.theme_preset.label(),
+                    self.data.ui_font.label(),
+                    clamp_ui_font_size(self.data.ui_font_size_px) as u32
+                );
+
+                let game_row = match sample {
+                    Some(g) => {
+                        let ver = g
+                            .effective_version()
+                            .map(compact_version_short)
+                            .unwrap_or_else(|| "Chưa rõ phiên bản".to_string());
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2p5()
+                            .p_2()
+                            .rounded_lg()
+                            .bg(cx.theme().group_box)
+                            .border_1()
+                            .border_color(hairline)
+                            .child(render_game_mini_banner(&g, 54.0, 30.0, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(cx.theme().foreground)
+                                            .truncate()
+                                            .child(g.display_name().to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(format!("{ver} • Ổ {}", g.drive)),
+                                    ),
+                            )
+                            .child(render_compact_status_tag(&g.status))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(cx.theme().primary)
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(cx.theme().primary_foreground)
+                                    .child(Icon::new(IconName::Play).xsmall())
+                                    .child("Chơi"),
+                            )
+                            .into_any_element()
+                    }
+                    None => div()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(cx.theme().group_box)
+                        .border_1()
+                        .border_color(hairline)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Thư viện trống — thêm thư mục game để xem trước bằng dữ liệu thật.")
+                        .into_any_element(),
+                };
+
+                let preview = div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .h(px(136.))
+                    .rounded_xl()
+                    .overflow_hidden()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(hairline)
+                    .child(
+                        div()
+                            .w(px(128.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .p_2()
+                            .bg(cx.theme().secondary.opacity(0.55))
+                            .border_r_1()
+                            .border_color(hairline)
+                            .children(
+                                [
+                                    ("Thư viện", IconName::LayoutDashboard, true),
+                                    ("Cập nhật", IconName::Bell, false),
+                                    ("Cài đặt", IconName::Settings, false),
+                                ]
+                                .into_iter()
+                                .map(|(lbl, icon, active)| {
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .h(px(24.))
+                                        .px_2()
+                                        .rounded_md()
+                                        .text_xs()
+                                        .when(active, |el| {
+                                            el.bg(cx.theme().primary.opacity(0.14))
+                                                .font_semibold()
+                                                .text_color(cx.theme().foreground)
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_0()
+                                                        .top(px(6.))
+                                                        .w(px(3.))
+                                                        .h(px(12.))
+                                                        .rounded_full()
+                                                        .bg(cx.theme().primary),
+                                                )
+                                        })
+                                        .when(!active, |el| {
+                                            el.text_color(cx.theme().muted_foreground)
+                                        })
+                                        .child(Icon::new(icon).xsmall())
+                                        .child(lbl)
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(cx.theme().foreground)
+                                            .child("Thư viện"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{games_len} game • {update_count} bản mới"
+                                            )),
+                                    ),
+                            )
+                            .child(game_row),
+                    );
+
+                settings_block("Xem trước trực tiếp", caption, None, preview, cx)
+            }
+
+            SettingsItem::Theme => {
+                let current_preset = self.data.theme_preset;
+                let body = div().flex().flex_col().gap_2().children(
+                    [
+                        ("Sáng", IconName::Sun, &ThemePreset::LIGHT[..]),
+                        ("Tối", IconName::Moon, &ThemePreset::DARK[..]),
+                    ]
+                    .into_iter()
+                    .map(|(title, icon, presets)| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(52.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(Icon::new(icon).xsmall())
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .children(presets.iter().copied().map(|preset| {
+                                        let is_active = current_preset == preset;
+                                        let (bg_col, accent_col) = theme_swatch_color(preset);
+                                        let card_col = theme_card_preview_color(preset);
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "settings-theme-{preset:?}"
+                                            )))
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_1p5()
+                                            .p_1p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .when(is_active, |el| {
+                                                el.bg(cx.theme().primary.opacity(0.12))
+                                                    .border_color(cx.theme().primary.opacity(0.8))
+                                            })
+                                            .when(!is_active, |el| {
+                                                el.bg(cx.theme().secondary.opacity(0.45))
+                                                    .border_color(hairline)
+                                                    .hover(|s| s.bg(cx.theme().list_hover))
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.apply_theme_preset_ui(preset, window, cx);
+                                            }))
+                                            .child(
+                                                div()
+                                                    .h(px(26.))
+                                                    .w_full()
+                                                    .rounded_md()
+                                                    .bg(bg_col)
+                                                    .border_1()
+                                                    .border_color(hairline)
+                                                    .px_1p5()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .child(render_mini_swatch(card_col, cx))
+                                                            .child(render_mini_swatch(accent_col, cx)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .h(px(6.))
+                                                            .w(px(16.))
+                                                            .rounded_full()
+                                                            .bg(accent_col),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_medium()
+                                                            .truncate()
+                                                            .text_color(if is_active {
+                                                                cx.theme().primary
+                                                            } else {
+                                                                cx.theme().foreground
+                                                            })
+                                                            .child(preset.label()),
+                                                    )
+                                                    .when(is_active, |el| {
+                                                        el.child(
+                                                            Icon::new(IconName::CircleCheck)
+                                                                .xsmall()
+                                                                .text_color(cx.theme().primary),
+                                                        )
+                                                    }),
+                                            )
+                                    })),
+                            )
+                    }),
+                );
+                settings_block(
+                    "Chủ đề màu",
+                    "5 theme sáng và 5 theme tối — áp dụng ngay cho toàn bộ ứng dụng.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+
+            SettingsItem::Font => {
+                let current_font = self.data.ui_font;
+                let sample_text = format!("Thư viện • {games_len} game • Tiếng Việt");
+                let body = div().flex().flex_col().gap_2().children(UiFont::ALL.chunks(3).map(|row| {
                     div()
                         .flex()
                         .flex_row()
                         .gap_2()
                         .w_full()
-                        .children(presets.iter().copied().map(|preset| {
-                            let is_active = current_preset == preset;
-                            let (bg_col, accent_col) = theme_swatch_color(preset);
-                            let card_col = theme_card_preview_color(preset);
-
+                        .children(row.iter().copied().map(|font_opt| {
+                            let is_active = current_font == font_opt;
+                            let fam = SharedString::from(font_opt.family_name());
                             div()
-                                .id(SharedString::from(format!("settings-theme-{preset:?}")))
+                                .id(SharedString::from(format!("settings-font-{font_opt:?}")))
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .gap_1p5()
-                                .p_2()
-                                .rounded_xl()
+                                .gap_1()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
                                 .cursor_pointer()
+                                .border_1()
                                 .when(is_active, |el| {
-                                    el.bg(cx.theme().primary.opacity(0.14))
-                                        .border_1()
-                                        .border_color(cx.theme().primary.opacity(0.75))
+                                    el.bg(cx.theme().primary.opacity(0.12))
+                                        .border_color(cx.theme().primary.opacity(0.8))
                                 })
                                 .when(!is_active, |el| {
-                                    el.bg(cx.theme().secondary.opacity(0.6))
+                                    el.bg(cx.theme().secondary.opacity(0.45))
+                                        .border_color(hairline)
                                         .hover(|s| s.bg(cx.theme().list_hover))
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.apply_theme_preset_ui(preset, window, cx);
+                                    this.apply_ui_font_ui(font_opt, window, cx);
                                 }))
-                                // Ultra-compact live palette swatch bar (22px)
-                                .child(
-                                    div()
-                                        .h(px(22.))
-                                        .w_full()
-                                        .rounded_lg()
-                                        .bg(bg_col)
-                                        .px_2()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(render_mini_swatch(card_col, cx))
-                                                .child(render_mini_swatch(accent_col, cx)),
-                                        )
-                                        .child(
-                                            div()
-                                                .h(px(6.))
-                                                .w(px(16.))
-                                                .rounded_full()
-                                                .bg(accent_col),
-                                        ),
-                                )
-                                // Compact 1-line title + active check
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
                                         .justify_between()
-                                        .gap_1()
+                                        .gap_1p5()
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .font_family(fam.clone())
+                                                .text_sm()
                                                 .font_semibold()
                                                 .truncate()
                                                 .text_color(if is_active {
@@ -562,739 +1192,458 @@ impl GameVaultApp {
                                                 } else {
                                                     cx.theme().foreground
                                                 })
-                                                .child(preset.label()),
+                                                .child(font_opt.label()),
                                         )
-                                        .when(is_active, |el| {
-                                            el.child(
-                                                Icon::new(IconName::CircleCheck)
-                                                    .xsmall()
-                                                    .text_color(cx.theme().primary),
-                                            )
-                                        }),
-                                )
-                        })),
-                )
-        };
-
-        // Card 1: Compact Themes (5 Light + 5 Dark) & Business-Cool UI Font Picker
-        let theme_card = settings_card(
-            IconName::Palette,
-            "Giao diện & Font chữ",
-            "5 theme sáng, 5 theme tối tinh gọn và bộ font chữ hiện đại rõ nét tiếng Việt.",
-            cx,
-        )
-        .child(render_theme_row(
-            "Giao diện Sáng (5)",
-            IconName::Sun,
-            &ThemePreset::LIGHT,
-            cx,
-        ))
-        .child(render_theme_row(
-            "Giao diện Tối (5)",
-            IconName::Moon,
-            &ThemePreset::DARK,
-            cx,
-        ))
-        // Compact Typography / Business-Cool Font Picker
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Font chữ giao diện (Business & Tối giản)"),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_full()
-                                .bg(cx.theme().primary.opacity(0.14))
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().primary)
-                                .child(current_font.label()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(UiFont::ALL.chunks(3).map(|row| {
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap_2()
-                                .w_full()
-                                .children(row.iter().copied().map(|font_opt| {
-                                    let is_active = current_font == font_opt;
-                                    let fam = SharedString::from(font_opt.family_name());
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "settings-font-{font_opt:?}"
-                                        )))
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_xl()
-                                        .cursor_pointer()
-                                        .when(is_active, |el| {
-                                            el.bg(cx.theme().primary.opacity(0.14))
-                                                .border_1()
-                                                .border_color(cx.theme().primary.opacity(0.75))
-                                        })
-                                        .when(!is_active, |el| {
-                                            el.bg(cx.theme().secondary.opacity(0.6))
-                                                .hover(|s| s.bg(cx.theme().list_hover))
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_ui_font_ui(font_opt, window, cx);
-                                        }))
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_row()
                                                 .items_center()
-                                                .justify_between()
-                                                .gap_1p5()
-                                                .min_w_0()
+                                                .gap_1()
+                                                .flex_shrink_0()
                                                 .child(
                                                     div()
-                                                        .font_family(fam.clone())
+                                                        .px_1p5()
+                                                        .rounded_md()
+                                                        .bg(cx.theme().group_box)
                                                         .text_xs()
-                                                        .font_semibold()
-                                                        .truncate()
-                                                        .text_color(if is_active {
-                                                            cx.theme().primary
-                                                        } else {
-                                                            cx.theme().foreground
-                                                        })
-                                                        .child(font_opt.label()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .flex_shrink_0()
-                                                        .child(
-                                                            div()
-                                                                .px_1p5()
-                                                                .py_0p5()
-                                                                .rounded_md()
-                                                                .bg(cx.theme().group_box)
-                                                                .text_xs()
-                                                                .text_color(
-                                                                    cx.theme().muted_foreground,
-                                                                )
-                                                                .child(font_opt.style_tag()),
-                                                        )
-                                                        .when(is_active, |el| {
-                                                            el.child(
-                                                                Icon::new(IconName::CircleCheck)
-                                                                    .xsmall()
-                                                                    .text_color(cx.theme().primary),
-                                                            )
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(fam)
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .truncate()
-                                                .child("Thư viện game • 126 mục • v1.11.5"),
-                                        )
-                                }))
-                        })),
-                ),
-        )
-        // Global App Font Size row (compact presets + fine stepper 13px..20px)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child("Cỡ chữ toàn ứng dụng"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Co giãn đồng bộ toàn bộ chữ, danh sách, thẻ và bảng chi tiết"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        // Curated size preset segmented tray
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary.opacity(0.85))
-                                .children(
-                                    [
-                                        (14.0f32, "Nhỏ gọn"),
-                                        (15.0f32, "Vừa"),
-                                        (16.0f32, "Mặc định"),
-                                        (17.0f32, "Lớn"),
-                                        (18.0f32, "Rất lớn"),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(idx, (sz, lbl))| {
-                                        let active = (current_font_size - sz).abs() < 0.25;
-                                        Button::new(SharedString::from(format!(
-                                            "settings-fsz-preset-{idx}"
-                                        )))
-                                        .xsmall()
-                                        .when(active, |b| b.primary())
-                                        .when(!active, |b| b.ghost())
-                                        .label(lbl)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_ui_font_size_ui(sz, window, cx);
-                                        }))
-                                    }),
-                                ),
-                        )
-                        // Fine stepper: [ - | 16px | + ]
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .p_0p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary.opacity(0.85))
-                                .child(
-                                    Button::new("settings-fsz-dec")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("−")
-                                        .disabled(current_font_size <= UI_FONT_SIZE_MIN)
-                                        .tooltip("Giảm cỡ chữ (-1px)")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_ui_font_size_ui(
-                                                current_font_size - 1.0,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(38.))
-                                        .text_center()
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(cx.theme().primary)
-                                        .child(format!("{}px", current_font_size as u32)),
-                                )
-                                .child(
-                                    Button::new("settings-fsz-inc")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+")
-                                        .disabled(current_font_size >= UI_FONT_SIZE_MAX)
-                                        .tooltip("Tăng cỡ chữ (+1px)")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_ui_font_size_ui(
-                                                current_font_size + 1.0,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        ),
-                ),
-        );
-
-        // Card 2: Smart Download Rules (Host Priority, Hidden Hosts, External Downloader)
-        let host_rules_card = settings_card(
-            IconName::Globe,
-            "Quản lý Host tải & Trình tải ngoài (Smart Download Rules)",
-            "Tự động sắp xếp các host tải nhanh lên đầu, ẩn host tốc độ chậm và kết nối IDM / JDownloader.",
-            cx,
-        )
-        // 2A: Preferred order
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Thứ tự ưu tiên host tải"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Bấm ↑ / ↓ để thay đổi thứ hạng"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("settings-preferred-hosts-list")
-                        .max_h(px(280.))
-                        .overflow_y_scrollbar()
-                        .rounded_xl()
-                        .bg(cx.theme().background.opacity(0.35))
-                        .shadow_xs()
-                        .p_1p5()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(preferred_hosts.into_iter().enumerate().map(|(idx, host)| {
-                            let host_up = host.clone();
-                            let host_down = host.clone();
-                            let is_hidden = hidden_hosts
-                                .iter()
-                                .any(|h| h.eq_ignore_ascii_case(&host));
-                            let is_first = idx == 0;
-                            let is_last = idx + 1 >= total_preferred;
-
-                            div()
-                                .id(SharedString::from(format!("settings-host-row-{idx}-{host}")))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_md()
-                                .hover(|s| s.bg(cx.theme().list_hover))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
-                                        .child(
-                                            if idx < 3 {
-                                                Tag::primary()
-                                                    .small()
-                                                    .child(format!("#{}", idx + 1))
-                                                    .into_any_element()
-                                            } else {
-                                                Tag::secondary()
-                                                    .small()
-                                                    .child(format!("#{}", idx + 1))
-                                                    .into_any_element()
-                                            },
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_medium()
-                                                .when(is_hidden, |el| {
-                                                    el.line_through()
                                                         .text_color(cx.theme().muted_foreground)
-                                                })
-                                                .child(host.clone()),
-                                        )
-                                        .when(is_hidden, |el| {
-                                            el.child(Tag::secondary().small().child("Đang ẩn"))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_shrink_0()
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "settings-host-up-{idx}-{host}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::ArrowUp)
-                                            .tooltip("Đưa lên trên")
-                                            .disabled(is_first)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.move_preferred_host(&host_up, -1, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "settings-host-down-{idx}-{host}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::ArrowDown)
-                                            .tooltip("Đưa xuống dưới")
-                                            .disabled(is_last)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.move_preferred_host(&host_down, 1, cx);
-                                            })),
+                                                        .child(font_opt.style_tag()),
+                                                )
+                                                .when(is_active, |el| {
+                                                    el.child(
+                                                        Icon::new(IconName::CircleCheck)
+                                                            .xsmall()
+                                                            .text_color(cx.theme().primary),
+                                                    )
+                                                }),
                                         ),
                                 )
-                        })),
-                ),
-        )
-        // 2B: Hidden hosts chip grid (borderless Arc Warm tonal pills)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Ẩn host không muốn dùng"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(if hidden_hosts.is_empty() {
-                                    "Đang hiển thị tất cả host".to_string()
-                                } else {
-                                    format!("Đang ẩn {} host", hidden_hosts.len())
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_1p5()
-                        .children(COMMON_ALL_HOSTS.iter().enumerate().map(|(idx, host)| {
-                            let host_str = (*host).to_string();
-                            let is_hidden = hidden_hosts
-                                .iter()
-                                .any(|h| h.eq_ignore_ascii_case(host));
-
-                            div()
-                                .id(SharedString::from(format!(
-                                    "settings-hide-host-{idx}-{host}"
-                                )))
-                                .px_2p5()
-                                .py_1()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .when(is_hidden, |el| {
-                                    el.bg(cx.theme().secondary.opacity(0.45))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .hover(|s| s.bg(cx.theme().secondary))
-                                })
-                                .when(!is_hidden, |el| {
-                                    el.bg(cx.theme().secondary.opacity(0.9))
-                                        .shadow_xs()
-                                        .text_color(cx.theme().foreground)
-                                        .hover(|s| s.bg(cx.theme().list_hover))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_hidden_host(&host_str, cx);
-                                }))
-                                .child(
-                                    Icon::new(if is_hidden {
-                                        IconName::EyeOff
-                                    } else {
-                                        IconName::Eye
-                                    })
-                                    .xsmall()
-                                    .text_color(if is_hidden {
-                                        cx.theme().muted_foreground
-                                    } else {
-                                        cx.theme().primary
-                                    }),
-                                )
                                 .child(
                                     div()
-                                        .when(is_hidden, |d| d.line_through())
-                                        .child(*host),
+                                        .font_family(fam)
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(sample_text.clone()),
                                 )
-                        })),
-                ),
-        )
-        // 2C: External downloader command
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Trình tải ngoài (IDM / JDownloader / Trình duyệt)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Dùng {url} để chèn địa chỉ tải. Để trống để mở liên kết bằng trình duyệt mặc định."),
-                        ),
+                        }))
+                }));
+                settings_block(
+                    "Font chữ",
+                    "Font hiện đại, hiển thị rõ nét tiếng Việt có dấu.",
+                    None,
+                    body,
+                    cx,
                 )
-                .child(
+            }
+
+            SettingsItem::FontSize => {
+                let current_font_size = clamp_ui_font_size(self.data.ui_font_size_px);
+                let control = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary.opacity(0.85))
+                    .children(
+                        [
+                            (14.0f32, "Nhỏ"),
+                            (16.0f32, "Vừa"),
+                            (17.0f32, "Lớn"),
+                            (18.0f32, "Rất lớn"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (sz, lbl))| {
+                            let active = (current_font_size - sz).abs() < 0.25;
+                            Button::new(SharedString::from(format!("settings-fsz-preset-{idx}")))
+                                .xsmall()
+                                .when(active, |b| b.primary())
+                                .when(!active, |b| b.ghost())
+                                .label(lbl)
+                                .tooltip(format!("{lbl} ({}px)", sz as u32))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.apply_ui_font_size_ui(sz, window, cx);
+                                }))
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(16.))
+                            .mx_1()
+                            .bg(cx.theme().border.opacity(0.6)),
+                    )
+                    .child(
+                        Button::new("settings-fsz-dec")
+                            .ghost()
+                            .xsmall()
+                            .label("−")
+                            .disabled(current_font_size <= UI_FONT_SIZE_MIN)
+                            .tooltip("Giảm cỡ chữ (-1px)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_ui_font_size_ui(current_font_size - 1.0, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .text_center()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().primary)
+                            .child(format!("{}px", current_font_size as u32)),
+                    )
+                    .child(
+                        Button::new("settings-fsz-inc")
+                            .ghost()
+                            .xsmall()
+                            .label("+")
+                            .disabled(current_font_size >= UI_FONT_SIZE_MAX)
+                            .tooltip("Tăng cỡ chữ (+1px)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_ui_font_size_ui(current_font_size + 1.0, window, cx);
+                            })),
+                    );
+                settings_row(
+                    "Cỡ chữ",
+                    "Co giãn đồng bộ chữ, danh sách và bảng chi tiết • \"Vừa\" là mặc định (16px).",
+                    control,
+                    cx,
+                )
+            }
+
+            SettingsItem::InspectorWidth => {
+                let inspector_w = self.data.inspector_width_px.unwrap_or(420.0);
+                let has_custom = self.data.inspector_width_px.is_some();
+                settings_row(
+                    "Độ rộng bảng chi tiết",
+                    format!(
+                        "Hiện tại {inspector_w:.0}px (mặc định 420px) — kéo viền trái bảng chi tiết để chỉnh."
+                    ),
+                    Button::new("settings-reset-inspector-width")
+                        .outline()
+                        .small()
+                        .icon(IconName::RotateCw)
+                        .label("Đặt lại")
+                        .disabled(!has_custom)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.data.inspector_width_px = None;
+                            this.persist();
+                            cx.notify();
+                        })),
+                    cx,
+                )
+            }
+
+            // ─────────────────────────── Tải xuống & Host ───────────────────────────
+            SettingsItem::HostPriority => {
+                let preferred = self.data.host_prefs.preferred_order.clone();
+                let hidden = self.data.host_prefs.hidden_hosts.clone();
+                let total = preferred.len();
+                let others: Vec<&'static str> = COMMON_ALL_HOSTS
+                    .iter()
+                    .copied()
+                    .filter(|h| !preferred.iter().any(|p| p.eq_ignore_ascii_case(h)))
+                    .collect();
+                let is_hidden_fn =
+                    |host: &str| hidden.iter().any(|h| h.eq_ignore_ascii_case(host));
+
+                let host_row = |idx: usize,
+                                host: String,
+                                ranked: bool,
+                                cx: &mut Context<Self>|
+                 -> AnyElement {
+                    let is_hidden = is_hidden_fn(&host);
+                    let host_toggle = host.clone();
+                    let host_up = host.clone();
+                    let host_down = host.clone();
+                    let is_first = idx == 0;
+                    let is_last = idx + 1 >= total;
                     div()
+                        .id(SharedString::from(format!(
+                            "settings-host-row-{}-{idx}",
+                            if ranked { "r" } else { "o" }
+                        )))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap_2()
+                        .h(px(36.))
+                        .px_2()
+                        .rounded_lg()
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .py_0p5()
+                                .rounded_md()
+                                .text_xs()
+                                .font_semibold()
+                                .when(ranked && idx < 3, |el| {
+                                    el.bg(cx.theme().primary.opacity(0.14))
+                                        .text_color(cx.theme().primary)
+                                })
+                                .when(!(ranked && idx < 3), |el| {
+                                    el.bg(cx.theme().secondary)
+                                        .text_color(cx.theme().muted_foreground)
+                                })
+                                .child(if ranked {
+                                    format!("#{}", idx + 1)
+                                } else {
+                                    "—".to_string()
+                                }),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&self.downloader_cmd_input)),
-                        )
-                        .child(
-                            Button::new("settings-save-dl-cmd")
-                                .primary()
-                                .small()
-                                .icon(IconName::Check)
-                                .label("Lưu lệnh")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_downloader_cmd(window, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Mẫu nhanh:"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary.opacity(0.85))
-                                .child(
-                                    Button::new("settings-dl-preset-browser")
-                                        .xsmall()
-                                        .when(current_dl_cmd.is_empty(), |b| b.primary())
-                                        .when(!current_dl_cmd.is_empty(), |b| b.ghost())
-                                        .icon(IconName::Globe)
-                                        .label("Mặc định trình duyệt")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.downloader_cmd_input
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            this.save_downloader_cmd(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("settings-dl-preset-idm")
-                                        .xsmall()
-                                        .when(current_dl_cmd == IDM_DOWNLOADER_CMD, |b| b.primary())
-                                        .when(current_dl_cmd != IDM_DOWNLOADER_CMD, |b| b.ghost())
-                                        .icon(IconName::SquareTerminal)
-                                        .label("IDM")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.downloader_cmd_input.update(cx, |s, cx| {
-                                                s.set_value(IDM_DOWNLOADER_CMD, window, cx)
-                                            });
-                                            this.save_downloader_cmd(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("settings-dl-preset-jd")
-                                        .xsmall()
-                                        .when(current_dl_cmd == JDOWNLOADER_CMD, |b| b.primary())
-                                        .when(current_dl_cmd != JDOWNLOADER_CMD, |b| b.ghost())
-                                        .icon(IconName::SquareTerminal)
-                                        .label("JDownloader")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.downloader_cmd_input.update(cx, |s, cx| {
-                                                s.set_value(JDOWNLOADER_CMD, window, cx)
-                                            });
-                                            this.save_downloader_cmd(window, cx);
-                                        })),
-                                ),
-                        ),
-                ),
-        );
-
-        // Card 3: Background Automation & Config Backup
-        let interval_options: [(u32, &'static str); 4] = [
-            (0, "Tắt (0h)"),
-            (6, "6 giờ"),
-            (12, "12 giờ"),
-            (24, "24 giờ"),
-        ];
-
-        let automation_card = settings_card(
-            IconName::Bell,
-            "Tự động hóa nền & Sao lưu cấu hình",
-            "Tự động cập nhật thư viện khi ổ đĩa thay đổi, lên lịch kiểm tra bản mới và sao lưu trang web nguồn.",
-            cx,
-        )
-        // Live Watcher row
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
                                 .text_sm()
                                 .font_medium()
-                                .child("Tự theo dõi thư mục game (Live Watcher)"),
+                                .truncate()
+                                .when(is_hidden, |el| {
+                                    el.line_through().text_color(cx.theme().muted_foreground)
+                                })
+                                .child(host.clone()),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Tự động quét lại thư viện sau 1.5 giây khi có thư mục game mới thêm vào hoặc xóa đi."),
-                        ),
-                )
-                .child(
-                    Switch::new("settings-sw-live-watcher")
-                        .checked(auto_watch)
-                        .on_change(cx.listener(|this, val, window, cx| {
-                            this.toggle_auto_watch_folders(*val, window, cx);
-                        })),
-                ),
-        )
-        // Auto-check interval row
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Tự kiểm tra cập nhật định kỳ"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Tự chạy nền kiểm tra phiên bản mới và gửi thông báo Windows khi phát hiện bản cập nhật."),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .p_1()
-                        .rounded_lg()
-                        .bg(cx.theme().background.opacity(0.5))
-                        .children(interval_options.into_iter().map(|(hours, label)| {
-                            let active = auto_interval == hours;
-                            Button::new(SharedString::from(format!(
-                                "settings-autocheck-{hours}h"
+                            Switch::new(SharedString::from(format!(
+                                "settings-host-vis-{}-{idx}",
+                                if ranked { "r" } else { "o" }
                             )))
+                            .small()
+                            .checked(!is_hidden)
+                            .tooltip(if is_hidden {
+                                "Đang ẩn — bật để hiện host này trong danh sách link"
+                            } else {
+                                "Đang hiện — tắt để ẩn host này"
+                            })
+                            .on_change(cx.listener(move |this, _: &bool, _, cx| {
+                                this.toggle_hidden_host(&host_toggle, cx);
+                            })),
+                        )
+                        .when(ranked, |el| {
+                            el.child(
+                                Button::new(SharedString::from(format!("settings-host-up-{idx}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::ArrowUp)
+                                    .tooltip("Đưa lên trên")
+                                    .disabled(is_first)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.move_preferred_host(&host_up, -1, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "settings-host-down-{idx}"
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ArrowDown)
+                                .tooltip("Đưa xuống dưới")
+                                .disabled(is_last)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_preferred_host(&host_down, 1, cx);
+                                })),
+                            )
+                        })
+                        .when(!ranked, |el| el.child(div().w(px(52.)).flex_shrink_0()))
+                        .into_any_element()
+                };
+
+                let ranked_rows: Vec<AnyElement> = preferred
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, host)| host_row(idx, host, true, cx))
+                    .collect();
+                let other_rows: Vec<AnyElement> = others
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, host)| host_row(idx, host.to_string(), false, cx))
+                    .collect();
+                let has_others = !other_rows.is_empty();
+
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(cx.theme().background.opacity(0.35))
+                    .border_1()
+                    .border_color(hairline)
+                    .children(ranked_rows)
+                    .when(has_others, |el| {
+                        el.child(
+                            div()
+                                .px_2()
+                                .pt_2()
+                                .pb_1()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Host khác (chưa xếp hạng)"),
+                        )
+                        .children(other_rows)
+                    });
+
+                let hidden_caption = if hidden.is_empty() {
+                    "Đang hiện tất cả host".to_string()
+                } else {
+                    format!("Đang ẩn {} host", hidden.len())
+                };
+                settings_block(
+                    "Thứ tự ưu tiên host",
+                    "Host xếp trên được hiển thị trước trong Link tải. Công tắc để ẩn/hiện từng host.",
+                    Some(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hidden_caption)
+                            .into_any_element(),
+                    ),
+                    body,
+                    cx,
+                )
+            }
+
+            SettingsItem::ExternalDownloader => {
+                let current_dl_cmd = self.data.host_prefs.external_downloader_cmd.trim().to_string();
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.downloader_cmd_input)),
+                            )
+                            .child(
+                                Button::new("settings-save-dl-cmd")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Check)
+                                    .label("Lưu lệnh")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_downloader_cmd(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Mẫu nhanh:"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .p_0p5()
+                                    .rounded_lg()
+                                    .bg(cx.theme().secondary.opacity(0.85))
+                                    .child(
+                                        Button::new("settings-dl-preset-browser")
+                                            .xsmall()
+                                            .when(current_dl_cmd.is_empty(), |b| b.primary())
+                                            .when(!current_dl_cmd.is_empty(), |b| b.ghost())
+                                            .icon(IconName::Globe)
+                                            .label("Trình duyệt")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.downloader_cmd_input
+                                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                                this.save_downloader_cmd(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("settings-dl-preset-idm")
+                                            .xsmall()
+                                            .when(current_dl_cmd == IDM_DOWNLOADER_CMD, |b| b.primary())
+                                            .when(current_dl_cmd != IDM_DOWNLOADER_CMD, |b| b.ghost())
+                                            .icon(IconName::SquareTerminal)
+                                            .label("IDM")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.downloader_cmd_input.update(cx, |s, cx| {
+                                                    s.set_value(IDM_DOWNLOADER_CMD, window, cx)
+                                                });
+                                                this.save_downloader_cmd(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("settings-dl-preset-jd")
+                                            .xsmall()
+                                            .when(current_dl_cmd == JDOWNLOADER_CMD, |b| b.primary())
+                                            .when(current_dl_cmd != JDOWNLOADER_CMD, |b| b.ghost())
+                                            .icon(IconName::SquareTerminal)
+                                            .label("JDownloader")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.downloader_cmd_input.update(cx, |s, cx| {
+                                                    s.set_value(JDOWNLOADER_CMD, window, cx)
+                                                });
+                                                this.save_downloader_cmd(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    );
+                settings_block(
+                    "Trình tải ngoài",
+                    "IDM / JDownloader / trình duyệt. Dùng {url} để chèn địa chỉ tải; để trống = mở bằng trình duyệt mặc định.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+
+            // ─────────────────────────── Quét & Theo dõi ───────────────────────────
+            SettingsItem::LiveWatcher => settings_row(
+                "Tự theo dõi thư mục game",
+                "Tự quét lại thư viện sau 1.5 giây khi có thư mục game mới được thêm hoặc xóa.",
+                Switch::new("settings-sw-live-watcher")
+                    .checked(self.data.auto_watch_folders)
+                    .on_change(cx.listener(|this, val: &bool, window, cx| {
+                        this.toggle_auto_watch_folders(*val, window, cx);
+                    })),
+                cx,
+            ),
+
+            SettingsItem::AutoCheckInterval => {
+                let auto_interval = self.data.auto_check_interval_hours;
+                let interval_options: [(u32, &'static str); 4] =
+                    [(0, "Tắt"), (6, "6 giờ"), (12, "12 giờ"), (24, "24 giờ")];
+                let control = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary.opacity(0.85))
+                    .children(interval_options.into_iter().map(|(hours, label)| {
+                        let active = auto_interval == hours;
+                        Button::new(SharedString::from(format!("settings-autocheck-{hours}h")))
                             .xsmall()
                             .when(active, |b| b.primary())
                             .when(!active, |b| b.ghost())
@@ -1302,553 +1651,505 @@ impl GameVaultApp {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_auto_check_interval(hours, window, cx);
                             }))
-                        })),
-                ),
-        )
-        // System Tray behavior row (A4)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Thu nhỏ xuống khay hệ thống (System Tray) khi bấm đóng (×)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Giữ GameVault chạy nền theo dõi thư mục & check bản mới cả ngày. Chuột phải biểu tượng ở góc khay để thoát hẳn."),
-                        ),
+                    }));
+                settings_row(
+                    "Chu kỳ tự kiểm tra cập nhật",
+                    "Chạy nền kiểm tra phiên bản mới và gửi thông báo Windows khi có bản cập nhật.",
+                    control,
+                    cx,
                 )
-                .child(
-                    Switch::new("settings-sw-min-tray")
-                        .checked(self.data.minimize_to_tray)
-                        .on_change(cx.listener(|this, val, window, cx| {
-                            this.toggle_minimize_to_tray(*val, window, cx);
-                        })),
-                ),
-        )
-        // Inspector width row
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Độ rộng bảng chi tiết (Inspector)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "Hiện tại: {:.0} px (mặc định 420 px — kéo viền trái của bảng chi tiết để chỉnh)",
-                                    inspector_w
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .rounded_lg()
-                        .bg(cx.theme().secondary.opacity(0.85))
-                        .child(
-                            Button::new("settings-reset-inspector-width")
-                                .ghost()
-                                .small()
-                                .icon(IconName::RefreshCw)
-                                .label("Đặt lại mặc định")
-                                .disabled(!has_custom_inspector_w)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.data.inspector_width_px = None;
-                                    this.persist();
-                                    cx.notify();
-                                })),
-                        ),
-                ),
-        )
-        // Export / Import sites row
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Xuất / Nhập danh sách trang nguồn (.json)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "Đang lưu {sites_count} trang nguồn — dễ dàng sao lưu hoặc chuyển sang máy khác."
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_0p5()
-                        .p_0p5()
-                        .rounded_lg()
-                        .bg(cx.theme().secondary.opacity(0.85))
-                        .child(
-                            Button::new("settings-export-sites")
-                                .ghost()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .label("Xuất (.json)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.export_sites_dialog(window, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w(px(1.))
-                                .h(px(14.))
-                                .bg(cx.theme().border.opacity(0.55)),
-                        )
-                        .child(
-                            Button::new("settings-import-sites")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Inbox)
-                                .label("Nhập (.json)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.import_sites_dialog(window, cx);
-                                })),
-                        ),
-                ),
-        );
+            }
 
-        // Card 4: Custom Collections & Tags
-        let collections_card = settings_card(
-            IconName::FolderOpen,
-            "Bộ sưu tập & Thẻ tùy chỉnh (Collections / Tags)",
-            "Quản lý danh sách bộ sưu tập để gắn nhanh trong bảng chi tiết hoặc lọc thư viện game.",
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.new_collection_input)),
-                )
-                .child(
-                    Button::new("settings-add-collection")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("Thêm bộ sưu tập")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.add_custom_collection(window, cx);
-                        })),
-                ),
-        )
-        .child(if collections.is_empty() {
-            div()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().background.opacity(0.4))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Chưa có bộ sưu tập nào. Hãy nhập tên thẻ phía trên rồi bấm \"Thêm bộ sưu tập\".")
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .children(collections.into_iter().enumerate().map(|(idx, tag)| {
-                    let tag_remove = tag.clone();
-                    let tagged_games = self
-                        .data
-                        .games
-                        .iter()
-                        .filter(|g| g.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)))
-                        .count();
+            SettingsItem::ExeFallback => settings_row(
+                "Lấy phiên bản từ file .exe (dự phòng)",
+                "Khi không đọc được phiên bản từ file cấu hình/Steam, dùng thông tin phiên bản của file .exe. Thư viện sẽ được quét lại sau khi đổi.",
+                Switch::new("settings-sw-exe-fallback")
+                    .checked(self.data.use_exe_version_fallback)
+                    .on_change(cx.listener(|this, val: &bool, window, cx| {
+                        this.toggle_exe_version_fallback(*val, window, cx);
+                    })),
+                cx,
+            ),
 
-                    div()
-                        .id(SharedString::from(format!("settings-col-chip-{idx}-{tag}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .pl_2p5()
-                        .pr_1()
-                        .py_1()
-                        .rounded_lg()
-                        .bg(cx.theme().background.opacity(0.55))
-                        .child(div().text_xs().font_medium().child(tag.clone()))
-                        .when(tagged_games > 0, |el| {
-                            el.child(
-                                div()
-                                    .px_1p5()
-                                    .rounded_full()
-                                    .bg(cx.theme().secondary)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{tagged_games}")),
-                            )
-                        })
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "settings-col-rm-{idx}-{tag}"
-                            )))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Xóa bộ sưu tập")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_custom_collection(&tag_remove, cx);
-                            })),
-                        )
-                }))
-                .into_any_element()
-        });
-
-        // Card 5: GameVault In-App Self-Updater
-        let (update_status_text, update_status_color, available_release_for_card, is_update_busy) =
-            match &self.app_update_state {
-                AppUpdateUiState::Idle => (
-                    "Chưa kiểm tra trong phiên này.".to_string(),
-                    cx.theme().muted_foreground,
-                    None,
-                    false,
-                ),
-                AppUpdateUiState::Checking => (
-                    "Đang kết nối GitHub Releases để kiểm tra bản mới...".to_string(),
-                    cx.theme().primary,
-                    None,
-                    true,
-                ),
-                AppUpdateUiState::UpToDate {
-                    checked_at,
-                    latest_tag,
-                } => {
-                    let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
-                    let tag_note = latest_tag
-                        .as_deref()
-                        .map(|t| format!(" (mới nhất: {t})"))
-                        .unwrap_or_default();
-                    (
-                        format!("Bạn đang dùng bản mới nhất{tag_note} • Kiểm tra lúc {time_s}"),
-                        cx.theme().success,
-                        None,
-                        false,
-                    )
-                }
-                AppUpdateUiState::NoReleasesYet { checked_at } => {
-                    let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
-                    (
-                        format!(
-                            "Chưa có bản phát hành nào trên GitHub Releases • Kiểm tra lúc {time_s}"
-                        ),
-                        cx.theme().muted_foreground,
-                        None,
-                        false,
-                    )
-                }
-                AppUpdateUiState::Available(rel) => (
-                    format!(
-                        "Đã có phiên bản mới {} ({}) — sẵn sàng cập nhật ngay trong ứng dụng!",
-                        rel.tag_name,
-                        if rel.asset_size > 0 {
-                            format_bytes(rel.asset_size)
-                        } else {
-                            rel.asset_name.clone()
-                        }
-                    ),
-                    cx.theme().success,
-                    Some(rel.clone()),
-                    false,
-                ),
-                AppUpdateUiState::Downloading {
-                    release,
-                    downloaded,
-                    total,
-                    stage_label,
-                } => {
-                    let progress_txt = if let Some(t) = total.filter(|&t| t > 0) {
-                        let pct = ((*downloaded as f64 / t as f64) * 100.0).round() as u32;
-                        format!(
-                            "{stage_label} ({pct}% • {} / {})",
-                            format_bytes(*downloaded),
-                            format_bytes(t)
-                        )
-                    } else {
-                        stage_label.clone()
-                    };
-                    (progress_txt, cx.theme().primary, Some(release.clone()), true)
-                }
-                AppUpdateUiState::Installing { release } => (
-                    format!(
-                        "Đang thay thế GameVault.exe sang {} và khởi động lại...",
-                        release.tag_name
-                    ),
-                    cx.theme().primary,
-                    Some(release.clone()),
-                    true,
-                ),
-                AppUpdateUiState::Error { message, release } => (
-                    format!("Lỗi: {message}"),
-                    cx.theme().danger,
-                    release.clone(),
-                    false,
-                ),
-            };
-
-        let app_update_card = settings_card(
-            IconName::ArrowDown,
-            "Cập nhật ứng dụng GameVault",
-            "Tự động kiểm tra, xác thực SHA-256 và cập nhật GameVault.exe trực tiếp từ GitHub Releases.",
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .child(format!("Phiên bản hiện tại: v{}", app_updater::CURRENT_VERSION)),
-                                )
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_full()
-                                        .bg(cx.theme().secondary)
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{}/{}",
-                                            app_updater::GITHUB_REPO_OWNER,
-                                            app_updater::GITHUB_REPO_NAME
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(update_status_color)
-                                .child(update_status_text),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .flex_shrink_0()
-                        .when_some(available_release_for_card, |el, rel| {
-                            let tag = rel.tag_name.clone();
-                            el.child(
-                                Button::new("settings-open-app-update")
-                                    .primary()
-                                    .small()
-                                    .icon(IconName::ArrowDown)
-                                    .label(format!("Cập nhật {tag}"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_app_update_modal(window, cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("settings-check-app-update")
-                                .ghost()
-                                .small()
-                                .icon(IconName::RefreshCw)
-                                .loading(is_update_busy)
-                                .disabled(is_update_busy)
-                                .label("Kiểm tra cập nhật")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.check_app_update(true, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("settings-open-github-releases")
-                                .ghost()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .tooltip("Mở trang GitHub Releases")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_target(app_updater::RELEASES_PAGE_URL, window, cx);
-                                })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .pt_3()
-                .border_t_1()
-                .border_color(cx.theme().border.opacity(0.45))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child("Tự động kiểm tra cập nhật ứng dụng khi khởi động"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Kiểm tra ngầm bản phát hành mới trên GitHub sau khi mở GameVault (không làm chậm khởi động)."),
-                        ),
-                )
-                .child(
-                    Switch::new("settings-sw-auto-app-update")
-                        .checked(self.data.auto_check_app_updates)
-                        .on_change(cx.listener(|this, val, _, cx| {
-                            this.toggle_auto_check_app_updates(*val, cx);
-                        })),
-                ),
-        );
-
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_scroll)
-                    .p_5()
+            SettingsItem::Collections => {
+                let collections = self.data.custom_collections.clone();
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(960.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.new_collection_input)),
+                            )
+                            .child(
+                                Button::new("settings-add-collection")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("Thêm")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_custom_collection(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(if collections.is_empty() {
+                        div()
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(cx.theme().secondary.opacity(0.5))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Chưa có bộ sưu tập nào. Nhập tên thẻ phía trên rồi bấm \"Thêm\".")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(collections.into_iter().enumerate().map(|(idx, tag)| {
+                                let tag_remove = tag.clone();
+                                let tagged_games = self
+                                    .data
+                                    .games
+                                    .iter()
+                                    .filter(|g| g.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)))
+                                    .count();
+                                div()
+                                    .id(SharedString::from(format!("settings-col-chip-{idx}")))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .pl_2p5()
+                                    .pr_0p5()
+                                    .py_0p5()
+                                    .rounded_lg()
+                                    .bg(cx.theme().secondary.opacity(0.6))
+                                    .border_1()
+                                    .border_color(hairline)
+                                    .child(div().text_xs().font_medium().child(tag.clone()))
+                                    .when(tagged_games > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded_full()
+                                                .bg(cx.theme().group_box)
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("{tagged_games}")),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "settings-col-rm-{idx}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .tooltip("Xóa bộ sưu tập")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_custom_collection(&tag_remove, cx);
+                                        })),
+                                    )
+                            }))
+                            .into_any_element()
+                    });
+                settings_block(
+                    "Bộ sưu tập & thẻ",
+                    "Danh sách thẻ để gắn nhanh trong bảng chi tiết và lọc thư viện game.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+
+            // ─────────────────────────── Khay & Thông báo ───────────────────────────
+            SettingsItem::MinimizeToTray => settings_row(
+                "Thu nhỏ xuống khay khi bấm đóng (×)",
+                "Giữ GameVault chạy nền để theo dõi thư mục & kiểm tra bản mới. Chuột phải biểu tượng ở khay để thoát hẳn.",
+                Switch::new("settings-sw-min-tray")
+                    .checked(self.data.minimize_to_tray)
+                    .on_change(cx.listener(|this, val: &bool, window, cx| {
+                        this.toggle_minimize_to_tray(*val, window, cx);
+                    })),
+                cx,
+            ),
+
+            SettingsItem::UpdateNotifications => {
+                let interval = self.data.auto_check_interval_hours;
+                let (label, color) = if interval == 0 {
+                    ("Đang tắt".to_string(), cx.theme().muted_foreground)
+                } else {
+                    (format!("Mỗi {interval} giờ"), cx.theme().success)
+                };
+                settings_row(
+                    "Thông báo Windows khi có bản mới",
+                    "Gửi thông báo hệ thống sau mỗi lần kiểm tra nền phát hiện bản cập nhật. Đổi chu kỳ ở nhóm \"Quét & Theo dõi\".",
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(color.opacity(0.14))
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(color)
+                        .child(label),
+                    cx,
+                )
+            }
+
+            // ─────────────────────────── Cập nhật app ───────────────────────────
+            SettingsItem::AppUpdate => {
+                let (status_text, status_color, available_release, is_busy) =
+                    match &self.app_update_state {
+                        AppUpdateUiState::Idle => (
+                            "Chưa kiểm tra trong phiên này.".to_string(),
+                            cx.theme().muted_foreground,
+                            None,
+                            false,
+                        ),
+                        AppUpdateUiState::Checking => (
+                            "Đang kết nối GitHub Releases để kiểm tra bản mới...".to_string(),
+                            cx.theme().primary,
+                            None,
+                            true,
+                        ),
+                        AppUpdateUiState::UpToDate {
+                            checked_at,
+                            latest_tag,
+                        } => {
+                            let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
+                            let tag_note = latest_tag
+                                .as_deref()
+                                .map(|t| format!(" (mới nhất: {t})"))
+                                .unwrap_or_default();
+                            (
+                                format!("Bạn đang dùng bản mới nhất{tag_note} • Kiểm tra lúc {time_s}"),
+                                cx.theme().success,
+                                None,
+                                false,
+                            )
+                        }
+                        AppUpdateUiState::NoReleasesYet { checked_at } => {
+                            let time_s = checked_at.with_timezone(&Local).format("%H:%M %d/%m");
+                            (
+                                format!("Chưa có bản phát hành nào trên GitHub Releases • Kiểm tra lúc {time_s}"),
+                                cx.theme().muted_foreground,
+                                None,
+                                false,
+                            )
+                        }
+                        AppUpdateUiState::Available(rel) => (
+                            format!(
+                                "Đã có phiên bản mới {} ({}) — sẵn sàng cập nhật ngay trong ứng dụng!",
+                                rel.tag_name,
+                                if rel.asset_size > 0 {
+                                    format_bytes(rel.asset_size)
+                                } else {
+                                    rel.asset_name.clone()
+                                }
+                            ),
+                            cx.theme().success,
+                            Some(rel.clone()),
+                            false,
+                        ),
+                        AppUpdateUiState::Downloading {
+                            release,
+                            downloaded,
+                            total,
+                            stage_label,
+                        } => {
+                            let progress_txt = if let Some(t) = total.filter(|&t| t > 0) {
+                                let pct = ((*downloaded as f64 / t as f64) * 100.0).round() as u32;
+                                format!(
+                                    "{stage_label} ({pct}% • {} / {})",
+                                    format_bytes(*downloaded),
+                                    format_bytes(t)
+                                )
+                            } else {
+                                stage_label.clone()
+                            };
+                            (progress_txt, cx.theme().primary, Some(release.clone()), true)
+                        }
+                        AppUpdateUiState::Installing { release } => (
+                            format!(
+                                "Đang thay thế GameVault.exe sang {} và khởi động lại...",
+                                release.tag_name
+                            ),
+                            cx.theme().primary,
+                            Some(release.clone()),
+                            true,
+                        ),
+                        AppUpdateUiState::Error { message, release } => (
+                            format!("Lỗi: {message}"),
+                            cx.theme().danger,
+                            release.clone(),
+                            false,
+                        ),
+                    };
+
+                let body = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
-                            .gap_5()
+                            .gap_1()
+                            .min_w_0()
+                            .flex_1()
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap_2p5()
+                                    .gap_2()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(px(34.))
-                                            .rounded_lg()
-                                            .bg(cx.theme().primary.opacity(0.14))
-                                            .text_color(cx.theme().primary)
-                                            .child(Icon::new(IconName::Settings).small()),
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(format!("v{}", app_updater::CURRENT_VERSION)),
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_bold()
-                                                    .child("Cài đặt & Giao diện"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("Tùy chỉnh theme, quy tắc lọc host tải, tự động hóa nền và cập nhật ứng dụng"),
-                                            ),
+                                            .px_2()
+                                            .rounded_full()
+                                            .bg(cx.theme().secondary)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{}/{}",
+                                                app_updater::GITHUB_REPO_OWNER,
+                                                app_updater::GITHUB_REPO_NAME
+                                            )),
                                     ),
                             )
-                            .child(theme_card)
-                            .child(host_rules_card)
-                            .child(automation_card)
-                            .child(collections_card)
-                            .child(app_update_card),
-                    ),
-            )
-            .vertical_scrollbar(&self.settings_scroll)
-            .into_any_element()
+                            .child(div().text_xs().text_color(status_color).child(status_text)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .when_some(available_release, |el, rel| {
+                                let tag = rel.tag_name.clone();
+                                el.child(
+                                    Button::new("settings-open-app-update")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::ArrowDown)
+                                        .label(format!("Cập nhật {tag}"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_app_update_modal(window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("settings-check-app-update")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::RefreshCw)
+                                    .loading(is_busy)
+                                    .disabled(is_busy)
+                                    .label("Kiểm tra")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.check_app_update(true, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-open-github-releases")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .tooltip("Mở trang GitHub Releases")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_target(app_updater::RELEASES_PAGE_URL, window, cx);
+                                    })),
+                            ),
+                    );
+                settings_block(
+                    "Cập nhật GameVault",
+                    "Kiểm tra, xác thực SHA-256 và cập nhật GameVault.exe trực tiếp từ GitHub Releases.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+
+            SettingsItem::AutoAppUpdate => settings_row(
+                "Tự kiểm tra khi khởi động",
+                "Kiểm tra ngầm bản phát hành mới trên GitHub sau khi mở GameVault (không làm chậm khởi động).",
+                Switch::new("settings-sw-auto-app-update")
+                    .checked(self.data.auto_check_app_updates)
+                    .on_change(cx.listener(|this, val: &bool, _, cx| {
+                        this.toggle_auto_check_app_updates(*val, cx);
+                    })),
+                cx,
+            ),
+
+            // ─────────────────────────── Phím tắt ───────────────────────────
+            SettingsItem::Shortcuts => {
+                let shortcuts: [(&'static str, &'static str); 8] = [
+                    ("Ctrl+K", "Mở bảng lệnh nhanh (Command Palette)"),
+                    ("Ctrl+F", "Tìm kiếm trong thư viện"),
+                    ("F5", "Quét lại thư mục game"),
+                    ("Ctrl+U", "Kiểm tra bản mới cho tất cả game"),
+                    ("↑+↓", "Chọn game trước / sau"),
+                    ("Enter", "Chơi game đang chọn"),
+                    ("Esc", "Đóng hộp thoại / lớp phủ"),
+                    (">", "Trong bảng lệnh: chỉ lọc lệnh"),
+                ];
+                let body = div().flex().flex_col().children(shortcuts.into_iter().enumerate().map(
+                    |(idx, (keys, desc))| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .py_2()
+                            .when(idx > 0, |el| el.border_t_1().border_color(hairline))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .child(desc),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .children(keys.split('+').map(|k| {
+                                        div()
+                                            .min_w(px(22.))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .flex()
+                                            .justify_center()
+                                            .rounded_md()
+                                            .bg(cx.theme().secondary)
+                                            .border_1()
+                                            .border_color(hairline)
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(k)
+                                    })),
+                            )
+                    },
+                ));
+                settings_block(
+                    "Phím tắt bàn phím",
+                    "Điều khiển GameVault nhanh hơn không cần chuột.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+
+            // ─────────────────────────── Giới thiệu ───────────────────────────
+            SettingsItem::About => {
+                let sites_count = self.data.sites.len();
+                let folders_count = self.data.scan_folders.len();
+                let stats: [(&'static str, String); 4] = [
+                    ("Phiên bản", format!("v{}", app_updater::CURRENT_VERSION)),
+                    ("Game trong thư viện", games_len.to_string()),
+                    ("Thư mục quét", folders_count.to_string()),
+                    ("Trang nguồn", sites_count.to_string()),
+                ];
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(stats.into_iter().map(|(lbl, val)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .bg(cx.theme().secondary.opacity(0.5))
+                                    .border_1()
+                                    .border_color(hairline)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(lbl),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(cx.theme().foreground)
+                                            .truncate()
+                                            .child(val),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("settings-about-github")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label("GitHub Releases")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_target(app_updater::RELEASES_PAGE_URL, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{}/{} • Rust + GPUI",
+                                        app_updater::GITHUB_REPO_OWNER,
+                                        app_updater::GITHUB_REPO_NAME
+                                    )),
+                            ),
+                    );
+                settings_block(
+                    "GameVault",
+                    "Thư viện game đa ổ đĩa & theo dõi cập nhật từ nhiều trang nguồn.",
+                    None,
+                    body,
+                    cx,
+                )
+            }
+        }
     }
 
     /// Quick-Edit Local Version Popover / Modal.
@@ -3397,6 +3698,7 @@ fn render_palette_game_row(
         .into_any_element()
 }
 
+#[allow(dead_code)]
 fn settings_card(
     icon: IconName,
     title: &'static str,
@@ -3559,4 +3861,242 @@ fn matches_folded_query(haystack: &str, query_folded: &str) -> bool {
             .all(|qc| hay_chars.any(|hc| hc == qc));
     }
     false
+}
+
+
+// ───────────────────────── Settings (2-column Raycast/Linear layout) ─────────────────────────
+
+/// Every individual settings entry, tagged with its section + search keywords so the settings
+/// search can filter across all groups without building every row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsItem {
+    LivePreview,
+    Theme,
+    Font,
+    FontSize,
+    InspectorWidth,
+    HostPriority,
+    ExternalDownloader,
+    LiveWatcher,
+    AutoCheckInterval,
+    ExeFallback,
+    Collections,
+    MinimizeToTray,
+    UpdateNotifications,
+    AppUpdate,
+    AutoAppUpdate,
+    Shortcuts,
+    About,
+}
+
+impl SettingsItem {
+    const ALL: [Self; 17] = [
+        Self::LivePreview,
+        Self::Theme,
+        Self::Font,
+        Self::FontSize,
+        Self::InspectorWidth,
+        Self::HostPriority,
+        Self::ExternalDownloader,
+        Self::LiveWatcher,
+        Self::AutoCheckInterval,
+        Self::ExeFallback,
+        Self::Collections,
+        Self::MinimizeToTray,
+        Self::UpdateNotifications,
+        Self::AppUpdate,
+        Self::AutoAppUpdate,
+        Self::Shortcuts,
+        Self::About,
+    ];
+
+    fn section(self) -> SettingsSection {
+        match self {
+            Self::LivePreview
+            | Self::Theme
+            | Self::Font
+            | Self::FontSize
+            | Self::InspectorWidth => SettingsSection::Appearance,
+            Self::HostPriority | Self::ExternalDownloader => SettingsSection::Downloads,
+            Self::LiveWatcher | Self::AutoCheckInterval | Self::ExeFallback | Self::Collections => {
+                SettingsSection::Scanning
+            }
+            Self::MinimizeToTray | Self::UpdateNotifications => SettingsSection::Tray,
+            Self::AppUpdate | Self::AutoAppUpdate => SettingsSection::Updates,
+            Self::Shortcuts => SettingsSection::Shortcuts,
+            Self::About => SettingsSection::About,
+        }
+    }
+
+    /// Searchable text (title + synonyms, Vietnamese & English).
+    fn search_text(self) -> &'static str {
+        match self {
+            Self::LivePreview => "Xem trước trực tiếp preview giao diện",
+            Self::Theme => "Chủ đề màu theme sáng tối dark light màu sắc giao diện",
+            Self::Font => "Font chữ phông chữ typography kiểu chữ",
+            Self::FontSize => "Cỡ chữ font size kích thước chữ phóng to thu nhỏ",
+            Self::InspectorWidth => "Độ rộng bảng chi tiết inspector width",
+            Self::HostPriority => "Thứ tự ưu tiên host tải ẩn hiện host link tải download",
+            Self::ExternalDownloader => "Trình tải ngoài IDM JDownloader trình duyệt download manager",
+            Self::LiveWatcher => "Tự theo dõi thư mục game auto watch live watcher quét tự động",
+            Self::AutoCheckInterval => "Chu kỳ tự kiểm tra cập nhật interval định kỳ check",
+            Self::ExeFallback => "Lấy phiên bản từ file exe fallback dự phòng version",
+            Self::Collections => "Bộ sưu tập thẻ collections tags",
+            Self::MinimizeToTray => "Thu nhỏ xuống khay hệ thống system tray đóng chạy nền",
+            Self::UpdateNotifications => "Thông báo Windows notification bản mới",
+            Self::AppUpdate => "Cập nhật GameVault ứng dụng app update github releases phiên bản",
+            Self::AutoAppUpdate => "Tự kiểm tra cập nhật ứng dụng khi khởi động auto update",
+            Self::Shortcuts => "Phím tắt bàn phím keyboard shortcuts hotkey ctrl",
+            Self::About => "Giới thiệu about GameVault phiên bản thông tin",
+        }
+    }
+
+    fn matches(self, query_folded: &str) -> bool {
+        if query_folded.is_empty() {
+            return true;
+        }
+        let hay = fold_vietnamese(&format!(
+            "{} {}",
+            self.search_text(),
+            self.section().label()
+        ));
+        query_folded.split_whitespace().all(|w| hay.contains(w))
+    }
+}
+
+fn settings_section_icon(section: SettingsSection) -> IconName {
+    match section {
+        SettingsSection::Appearance => IconName::Palette,
+        SettingsSection::Downloads => IconName::ArrowDown,
+        SettingsSection::Scanning => IconName::Search,
+        SettingsSection::Tray => IconName::Bell,
+        SettingsSection::Updates => IconName::RotateCw,
+        SettingsSection::Shortcuts => IconName::SquareTerminal,
+        SettingsSection::About => IconName::Info,
+    }
+}
+
+fn settings_section_desc(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => "Chủ đề màu, font chữ, cỡ chữ và bố cục — xem trước bằng dữ liệu thật.",
+        SettingsSection::Downloads => "Thứ tự ưu tiên host, ẩn host chậm và kết nối trình tải ngoài.",
+        SettingsSection::Scanning => "Theo dõi thư mục, chu kỳ kiểm tra bản mới và cách nhận diện phiên bản.",
+        SettingsSection::Tray => "Chạy nền ở khay hệ thống và thông báo khi có bản cập nhật.",
+        SettingsSection::Updates => "Cập nhật chính GameVault từ GitHub Releases.",
+        SettingsSection::Shortcuts => "Các phím tắt có sẵn trong ứng dụng.",
+        SettingsSection::About => "Thông tin phiên bản và thư viện của bạn.",
+    }
+}
+
+/// Card that stacks settings entries with hairline dividers between them.
+fn settings_group_card(
+    items: Vec<AnyElement>,
+    hairline: Hsla,
+    cx: &Context<GameVaultApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded_xl()
+        .bg(cx.theme().group_box)
+        .border_1()
+        .border_color(hairline)
+        .shadow_xs()
+        .overflow_hidden()
+        .children(items.into_iter().enumerate().map(|(idx, item)| {
+            div()
+                .w_full()
+                .when(idx > 0, |d| d.border_t_1().border_color(hairline))
+                .child(item)
+        }))
+        .into_any_element()
+}
+
+/// Clean setting row: `Label + short description  ↔  Control`.
+fn settings_row(
+    title: &'static str,
+    desc: impl Into<SharedString>,
+    control: impl IntoElement,
+    cx: &Context<GameVaultApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(desc.into()),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
+/// Setting block: header (title + description, optional trailing) with a full-width body below.
+fn settings_block(
+    title: &'static str,
+    desc: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+    body: impl IntoElement,
+    cx: &Context<GameVaultApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .px_4()
+        .py_3p5()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(cx.theme().foreground)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(desc.into()),
+                        ),
+                )
+                .when_some(trailing, |el, t| el.child(div().flex_shrink_0().child(t))),
+        )
+        .child(body)
+        .into_any_element()
 }

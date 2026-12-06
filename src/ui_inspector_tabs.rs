@@ -21,6 +21,7 @@ use gpui_kit::component::{
     input::Input,
     menu::ContextMenuExt as _,
     progress::Progress,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     tag::Tag,
 };
@@ -76,20 +77,17 @@ impl GameVaultApp {
             .get(&game.id)
             .map(|p| p.fixes.len())
             .unwrap_or(0);
-        let patch_badge = if pcgw_fix_count > 0 {
-            Some(pcgw_fix_count.to_string())
-        } else {
-            game.steam_appid.map(|_| "Fix".to_string())
-        };
+        // Only show a numeric badge once real data has been fetched (> 0) — no more filler "Fix" text badge.
+        let patch_badge = (pcgw_fix_count > 0).then(|| pcgw_fix_count.to_string());
         let save_badge = (!self.save_backups.is_empty()).then(|| self.save_backups.len().to_string());
         let history_badge =
             (!game.update_history.is_empty()).then(|| game.update_history.len().to_string());
 
         let tabs: [(InspectorTab, &'static str, IconName, Option<String>); 4] = [
-            (InspectorTab::Overview, "Tải & Link", IconName::ExternalLink, None),
+            (InspectorTab::Overview, "Tổng quan", IconName::LayoutDashboard, None),
             (
                 InspectorTab::PatchNotes,
-                "Fix & Patch",
+                "Fix & VH",
                 IconName::FileText,
                 patch_badge,
             ),
@@ -126,15 +124,19 @@ impl GameVaultApp {
             .w_full()
             .min_w_0()
             .child(
-                // 4-Tab Strip (recessed warm pill tray inside Arc inset Inspector)
+                // Compact 4-Tab Strip — always a single line (never wraps, even at 368px Inspector width)
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .gap_1()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap_0p5()
                     .p_1()
                     .rounded_xl()
                     .bg(cx.theme().background.opacity(0.7))
+                    .border_1()
+                    .border_color(themes::card_hairline_border(self.data.dark_mode))
                     .children(tabs.into_iter().enumerate().map(
                         |(idx, (tab, label, icon, badge))| {
                             let is_active = active_tab == tab;
@@ -142,12 +144,16 @@ impl GameVaultApp {
                                 .id(SharedString::from(format!("insp-tab-{idx}")))
                                 .flex()
                                 .flex_row()
+                                .flex_auto()
+                                .min_w_0()
                                 .items_center()
+                                .justify_center()
                                 .gap_1()
-                                .px_2()
+                                .px_1p5()
                                 .py_1()
                                 .rounded_lg()
                                 .cursor_pointer()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .when(is_active, |el| {
                                     el.bg(cx.theme().group_box)
@@ -163,18 +169,25 @@ impl GameVaultApp {
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.set_inspector_tab(tab, window, cx);
+                                    if tab == InspectorTab::PatchNotes {
+                                        // Auto-fetch (cached) PCGW + Steam Patch Notes + Việt hóa — no more 3 manual buttons.
+                                        this.prefetch_fix_tab_for_selected(window, cx);
+                                    }
                                 }))
                                 .child(
-                                    Icon::new(icon).xsmall().text_color(if is_active {
-                                        accent
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    }),
+                                    Icon::new(icon).xsmall().flex_shrink_0().text_color(
+                                        if is_active {
+                                            accent
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        },
+                                    ),
                                 )
-                                .child(div().child(label))
+                                .child(div().min_w_0().truncate().child(label))
                                 .when_some(badge, |el, text| {
                                     el.child(
                                         div()
+                                            .flex_shrink_0()
                                             .px_1()
                                             .rounded_sm()
                                             .text_xs()
@@ -196,6 +209,26 @@ impl GameVaultApp {
             )
             .child(tab_content)
             .into_any_element()
+    }
+
+    /// Cached auto-fetch for the "Fix & VH" tab: PCGamingWiki, Steam Patch Notes and Việt hóa.
+    /// Each fetch is skipped when its cache already holds data for the selected game.
+    fn prefetch_fix_tab_for_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game) = self.selected_game().cloned() else {
+            return;
+        };
+        let gid = game.id.clone();
+        if !self.pcgw_cache.contains_key(&gid) {
+            self.fetch_pcgw_for_selected(false, window, cx);
+        }
+        if let Some(appid) = game.steam_appid {
+            if !self.patch_notes_cache.contains_key(&appid) {
+                self.fetch_patch_notes_for_selected(false, window, cx);
+            }
+        }
+        if !self.viethoa_game_cache.contains_key(&gid) {
+            self.fetch_viethoa_for_selected(false, window, cx);
+        }
     }
 
     fn render_inspector_overview_tab(
@@ -260,14 +293,150 @@ impl GameVaultApp {
         let web_published_dt = remote.as_ref().and_then(|r| r.web_published_at);
         let official_update = game.official_update.clone();
         let platform_badge = game.platform.short_badge();
+        let platform_label = game.platform.label();
         let has_date_meta = web_updated_dt.is_some()
             || official_update.is_some()
             || !platform_badge.is_empty();
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
+
+        let source_caption = if let Some(r) = remote.as_ref() {
+            format!("{local_source} • {}", r.site_name)
+        } else {
+            format!("Nguồn: {local_source}")
+        };
+
+        // ── Row 2 data: compact 2-column metadata (Web đăng | Update gốc) ──
+        let web_value = web_updated_dt.map(|wdt| {
+            wdt.with_timezone(&Local).format("%d/%m/%Y").to_string()
+        });
+        let web_sub = match (web_updated_dt, web_published_dt) {
+            (Some(wdt), Some(p)) if (wdt.timestamp() - p.timestamp()).abs() > 86_400 => Some(
+                format!("đăng gốc {}", p.with_timezone(&Local).format("%d/%m/%Y")),
+            ),
+            _ => None,
+        };
+        let store_ahead_of_web = match (official_update.as_ref(), web_updated_dt) {
+            (Some(off), Some(wdt)) => off.updated_at.timestamp() > wdt.timestamp() + 3 * 86_400,
+            _ => false,
+        };
+        let (official_title, official_value, official_sub, official_matched) =
+            match official_update.as_ref() {
+                Some(off) => {
+                    let off_date = off
+                        .updated_at
+                        .with_timezone(&Local)
+                        .format("%d/%m/%Y")
+                        .to_string();
+                    let ver_suffix = off
+                        .version_label
+                        .as_deref()
+                        .map(|v| format!(" • {}", compact_version_short(v)))
+                        .unwrap_or_default();
+                    (
+                        format!("Update gốc ({})", off.store.label()),
+                        Some(format!("{off_date}{ver_suffix}")),
+                        if store_ahead_of_web {
+                            Some("Store mới hơn bản web".to_string())
+                        } else {
+                            off.note_title.clone()
+                        },
+                        off.matched_web_version,
+                    )
+                }
+                None if !platform_badge.is_empty() => (
+                    "Nền tảng".to_string(),
+                    Some(platform_label.to_string()),
+                    None,
+                    false,
+                ),
+                None => ("Update gốc".to_string(), None, None, false),
+            };
+
+        let meta_cell = |title: String,
+                         value: Option<String>,
+                         sub: Option<String>,
+                         value_color: Hsla,
+                         dot: Option<Hsla>,
+                         cx: &Context<Self>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .py_1p5()
+                .rounded_lg()
+                .bg(cx.theme().secondary.opacity(0.6))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .when_some(dot, |el, c| {
+                            el.child(div().size(px(6.)).rounded_full().bg(c).flex_shrink_0())
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(if value.is_some() {
+                                    value_color
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .truncate()
+                                .child(value.unwrap_or_else(|| "—".to_string())),
+                        ),
+                )
+                .when_some(sub, |el, s| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(s),
+                    )
+                })
+        };
+
+        let official_color = if store_ahead_of_web {
+            cx.theme().warning
+        } else if official_matched {
+            cx.theme().success
+        } else {
+            cx.theme().foreground
+        };
+        let web_cell = meta_cell(
+            "Web đăng".to_string(),
+            web_value,
+            web_sub,
+            cx.theme().foreground,
+            None,
+            cx,
+        );
+        let official_cell = meta_cell(
+            official_title,
+            official_value.map(|v| if official_matched { format!("{v} ✓") } else { v }),
+            official_sub,
+            official_color,
+            store_ahead_of_web.then(|| cx.theme().warning),
+            cx,
+        );
 
         div()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_2()
             .p_3()
             .rounded_xl()
             .bg(if is_update {
@@ -275,268 +444,169 @@ impl GameVaultApp {
             } else {
                 cx.theme().group_box
             })
+            .border_1()
+            .border_color(hairline)
             .shadow_xs()
+            // Header: title + source caption (left) · track-updates bell toggle (right)
             .child(
-                // Compact visual Version Diff Pill bar (Local ---> Remote)
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1p5()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .min_w_0()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .gap_1p5()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
                                     .child("Phiên bản"),
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .truncate()
-                                    .child(if let Some(r) = remote.as_ref() {
-                                        format!("{local_source} • {}", r.site_name)
-                                    } else {
-                                        format!("Nguồn: {local_source}")
-                                    }),
+                                    .child(source_caption),
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .p_2()
-                            .rounded_lg()
-                            .bg(cx.theme().secondary)
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(cx.theme().group_box)
-                                    .text_xs()
-                                    .font_semibold()
-                                    .truncate()
-                                    .child(local_short),
+                        Button::new("insp-toggle-track-updates")
+                            .ghost()
+                            .xsmall()
+                            .icon(
+                                Icon::new(if track_updates {
+                                    IconName::Bell
+                                } else {
+                                    IconName::EyeOff
+                                })
+                                .text_color(if track_updates {
+                                    cx.theme().primary
+                                } else {
+                                    cx.theme().muted_foreground
+                                }),
                             )
-                            .when_some(remote_short, |el, rv| {
-                                el.child(
-                                    Icon::new(IconName::ArrowRight)
-                                        .xsmall()
-                                        .text_color(if is_update {
-                                            cx.theme().warning
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_md()
-                                        .bg(if is_update {
-                                            cx.theme().warning.opacity(0.18)
-                                        } else if is_up_to_date {
-                                            cx.theme().success.opacity(0.15)
-                                        } else {
-                                            cx.theme().group_box
-                                        })
-                                        .text_xs()
-                                        .font_semibold()
-                                        .text_color(if is_update {
-                                            cx.theme().warning
-                                        } else if is_up_to_date {
-                                            cx.theme().success
-                                        } else {
-                                            cx.theme().foreground
-                                        })
-                                        .child(rv),
-                                )
+                            .tooltip(if track_updates {
+                                "Đang theo dõi update — bấm để bỏ game này khỏi kiểm tra hàng loạt"
+                            } else {
+                                "Đang tắt theo dõi — bấm để bật lại kiểm tra cập nhật"
                             })
-                            .when(remote_ver.is_none(), |el| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Chưa có dữ liệu web"),
-                                )
-                            })
-                            .when(is_up_to_date, |el| {
-                                el.child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1()
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(cx.theme().success)
-                                                .child(Icon::new(IconName::Check).xsmall())
-                                                .child("Mới nhất"),
-                                        ),
-                                )
-                            }),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle_game_track_updates(&gid_track, window, cx);
+                            })),
                     ),
             )
+            // Row 1: v-local [✎] → v-remote   (✓ Mới nhất)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .font_bold()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(local_short),
+                    )
+                    .child(
+                        Button::new("insp-quick-ver-edit")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Replace).text_color(cx.theme().muted_foreground))
+                            .tooltip("Sửa nhanh phiên bản trên máy")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_quick_version_edit(gid_quick_ver.clone(), window, cx);
+                            })),
+                    )
+                    .when_some(remote_short, |el, rv| {
+                        el.child(
+                            Icon::new(IconName::ArrowRight)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(if is_update {
+                                    cx.theme().warning
+                                } else {
+                                    cx.theme().muted_foreground
+                                }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(if is_update {
+                                    cx.theme().warning.opacity(0.16)
+                                } else if is_up_to_date {
+                                    cx.theme().success.opacity(0.14)
+                                } else {
+                                    cx.theme().secondary
+                                })
+                                .text_sm()
+                                .font_bold()
+                                .text_color(if is_update {
+                                    cx.theme().warning
+                                } else if is_up_to_date {
+                                    cx.theme().success
+                                } else {
+                                    cx.theme().foreground
+                                })
+                                .truncate()
+                                .child(rv),
+                        )
+                    })
+                    .when(remote_ver.is_none(), |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child("Chưa có dữ liệu web"),
+                        )
+                    })
+                    .when(is_up_to_date, |el| {
+                        el.child(div().flex_1()).child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(cx.theme().success)
+                                .child(Icon::new(IconName::Check).xsmall())
+                                .child("Mới nhất"),
+                        )
+                    }),
+            )
+            // Row 2: compact metadata 2 columns
             .when(has_date_meta, |card| {
-                let web_line = web_updated_dt.map(|wdt| {
-                    let main_s = wdt.with_timezone(&Local).format("%d/%m/%Y").to_string();
-                    let pub_extra = web_published_dt
-                        .filter(|p| (wdt.timestamp() - p.timestamp()).abs() > 86_400)
-                        .map(|p| {
-                            format!(
-                                " (đăng gốc {})",
-                                p.with_timezone(&Local).format("%d/%m/%Y")
-                            )
-                        })
-                        .unwrap_or_default();
-                    format!("{main_s}{pub_extra}")
-                });
-                let store_ahead_of_web = match (official_update.as_ref(), web_updated_dt) {
-                    (Some(off), Some(wdt)) => {
-                        off.updated_at.timestamp() > wdt.timestamp() + 3 * 86_400
-                    }
-                    _ => false,
-                };
-
                 card.child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_lg()
-                        .bg(cx.theme().secondary.opacity(0.65))
-                        .when_some(web_line, |box_el, wtext| {
-                            box_el.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("Ngày web đăng"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(cx.theme().foreground)
-                                            .truncate()
-                                            .child(wtext),
-                                    ),
-                            )
-                        })
-                        .when_some(official_update, |box_el, off| {
-                            let off_date = off
-                                .updated_at
-                                .with_timezone(&Local)
-                                .format("%d/%m/%Y")
-                                .to_string();
-                            let store_name = off.store.label();
-                            let ver_suffix = off
-                                .version_label
-                                .as_deref()
-                                .map(|v| format!(" • {}", compact_version_short(v)))
-                                .unwrap_or_default();
-                            let match_suffix = if off.matched_web_version {
-                                " ✓"
-                            } else {
-                                ""
-                            };
-                            let note_opt = off.note_title.clone();
-                            box_el
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("Update gốc ({store_name})")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(if store_ahead_of_web {
-                                                    cx.theme().warning
-                                                } else if off.matched_web_version {
-                                                    cx.theme().success
-                                                } else {
-                                                    cx.theme().foreground
-                                                })
-                                                .truncate()
-                                                .child(format!(
-                                                    "{off_date}{ver_suffix}{match_suffix}"
-                                                )),
-                                        ),
-                                )
-                                .when(store_ahead_of_web, |el| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().warning)
-                                            .child("Store gốc đã có bản cập nhật mới hơn bản web"),
-                                    )
-                                })
-                                .when_some(note_opt, |el, note| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .truncate()
-                                            .child(note),
-                                    )
-                                })
-                        })
-                        .when(!platform_badge.is_empty() && game.official_update.is_none(), |box_el| {
-                            box_el.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("Nền tảng phát hiện"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(cx.theme().foreground)
-                                            .child(game.platform.label()),
-                                    ),
-                            )
-                        }),
+                        .flex_row()
+                        .gap_1p5()
+                        .w_full()
+                        .min_w_0()
+                        .child(web_cell)
+                        .child(official_cell),
                 )
             })
             .when_some(ignored_version, |el, ver| {
@@ -548,9 +618,9 @@ impl GameVaultApp {
                         .justify_between()
                         .gap_2()
                         .px_2()
-                        .py_1p5()
+                        .py_1()
                         .rounded_lg()
-                        .bg(cx.theme().secondary)
+                        .bg(cx.theme().secondary.opacity(0.6))
                         .child(
                             div()
                                 .flex()
@@ -578,83 +648,58 @@ impl GameVaultApp {
                                 .icon(IconName::Eye)
                                 .label("Bật lại")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.clear_ignored_version(
-                                        &gid_clear_ignore,
-                                        window,
-                                        cx,
-                                    );
+                                    this.clear_ignored_version(&gid_clear_ignore, window, cx);
                                 })),
                         ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        Button::new("insp-quick-ver-edit")
-                            .outline()
-                            .xsmall()
-                            .icon(IconName::FileText)
-                            .label("Sửa nhanh ver")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_quick_version_edit(
-                                    gid_quick_ver.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .when(can_sync_or_ignore, |el| {
-                        el.child(
-                            Button::new("insp-sync-ver-web")
-                                .primary()
-                                .xsmall()
-                                .icon(IconName::Check)
-                                .label("Đồng bộ bằng bản Web")
+            // Row 3: tonal "mark as updated" + ghost "skip" (never a solid primary competing with "Chơi")
+            .when(can_sync_or_ignore, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .w_full()
+                        .child(
+                            div()
+                                .id("insp-sync-ver-web")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap_1p5()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(26.))
+                                .px_2()
+                                .rounded_lg()
+                                .bg(cx.theme().primary.opacity(0.14))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().primary)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(cx.theme().primary.opacity(0.22)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.sync_local_version_to_web(&gid_sync, window, cx);
-                                })),
+                                }))
+                                .child(Icon::new(IconName::Check).xsmall())
+                                .child(div().truncate().child("Đánh dấu đã cập nhật")),
                         )
                         .child(
                             Button::new("insp-ignore-remote-ver")
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::EyeOff)
-                                .label("Bỏ qua bản này")
+                                .label("Bỏ qua")
+                                .tooltip("Bỏ qua phiên bản web này (không báo bản mới nữa)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.ignore_remote_version(&gid_ignore, window, cx);
                                 })),
-                        )
-                    })
-                    .child(
-                        Button::new("insp-toggle-track-updates")
-                            .xsmall()
-                            .when(track_updates, |b| b.outline())
-                            .when(!track_updates, |b| b.ghost())
-                            .icon(if track_updates {
-                                IconName::Bell
-                            } else {
-                                IconName::EyeOff
-                            })
-                            .label(if track_updates {
-                                "Theo dõi update"
-                            } else {
-                                "Đang tắt theo dõi"
-                            })
-                            .tooltip(if track_updates {
-                                "Game này đang tham gia kiểm tra cập nhật hàng loạt"
-                            } else {
-                                "Đang bỏ qua game này khi kiểm tra hàng loạt"
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.toggle_game_track_updates(&gid_track, window, cx);
-                            })),
-                    ),
-            )
+                        ),
+                )
+            })
             .when_some(status_error, |el, err| {
                 el.child(
                     div()
@@ -664,7 +709,7 @@ impl GameVaultApp {
                         .gap_1p5()
                         .p_2()
                         .rounded_md()
-                        .bg(cx.theme().secondary)
+                        .bg(cx.theme().danger.opacity(0.08))
                         .child(
                             Icon::new(IconName::CircleAlert)
                                 .xsmall()
@@ -704,6 +749,8 @@ impl GameVaultApp {
             .p_3()
             .rounded_xl()
             .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(themes::card_hairline_border(self.data.dark_mode))
             .shadow_xs()
             .child(
                 div()
@@ -906,6 +953,8 @@ impl GameVaultApp {
             .p_3()
             .rounded_xl()
             .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(themes::card_hairline_border(self.data.dark_mode))
             .shadow_xs()
             .child(
                 div()
@@ -1069,6 +1118,8 @@ impl GameVaultApp {
                 .p_3()
                 .rounded_xl()
                 .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(themes::card_hairline_border(self.data.dark_mode))
                 .shadow_xs()
                 .child(
                     div()
@@ -1130,30 +1181,35 @@ impl GameVaultApp {
         );
         let link_count = filtered_links.len();
         let hidden_count = raw_count.saturating_sub(link_count);
+        let has_links = !filtered_links.is_empty();
         let alt_candidates: Vec<_> = remote_info
             .candidates
             .into_iter()
             .filter(|c| c.page_url != remote_info.page_url)
             .take(5)
             .collect();
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
 
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap_2p5()
+                .gap_2()
                 .p_3()
                 .rounded_xl()
                 .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
                 .shadow_xs()
-                // Header Row 1: Title + count pill (left) & Split pill [Bài gốc | Copy URL] (right)
+                // Header (1 row): "Link tải" + count  ·  [Copy tất cả] [Check link] [Bài gốc]
                 .child(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap_1p5()
                         .min_w_0()
                         .child(
                             div()
@@ -1165,19 +1221,18 @@ impl GameVaultApp {
                                 .flex_1()
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_xs()
-                                        .font_bold()
+                                        .font_semibold()
                                         .text_color(cx.theme().foreground)
-                                        .truncate()
                                         .child("Link tải"),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
                                         .px_1p5()
-                                        .py_0p5()
                                         .rounded_full()
-                                        .bg(cx.theme().primary.opacity(0.15))
+                                        .bg(cx.theme().primary.opacity(0.14))
                                         .text_xs()
                                         .font_semibold()
                                         .text_color(cx.theme().primary)
@@ -1186,27 +1241,53 @@ impl GameVaultApp {
                                 .when(hidden_count > 0, |h| {
                                     h.child(
                                         div()
-                                            .flex_shrink_0()
+                                            .min_w_0()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("(ẩn {hidden_count})")),
+                                            .truncate()
+                                            .child(format!("ẩn {hidden_count}")),
                                     )
                                 }),
                         )
                         .child(
-                            // Cohesive split pill: [↗ Bài gốc | 📋]
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .gap_0p5()
-                                .p_0p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary.opacity(0.85))
                                 .flex_shrink_0()
+                                .when(has_links, |el| {
+                                    el.child(
+                                        Button::new("insp-dl-copy-all")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .label("Copy tất cả")
+                                            .tooltip("Copy tất cả link tải (theo thứ tự host ưu tiên)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.copy_all_selected_links(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("insp-dl-check-health")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Globe)
+                                            .loading(self.is_checking_links)
+                                            .label(if self.is_checking_links {
+                                                "Đang check"
+                                            } else {
+                                                "Check"
+                                            })
+                                            .tooltip("Kiểm tra link còn sống hay đã chết")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.check_selected_links_health(window, cx);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("insp-open-post-url")
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .icon(IconName::ExternalLink)
                                         .label("Bài gốc")
@@ -1214,31 +1295,10 @@ impl GameVaultApp {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_target(&page_url_open, window, cx);
                                         })),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(1.))
-                                        .h(px(13.))
-                                        .bg(cx.theme().border.opacity(0.55)),
-                                )
-                                .child(
-                                    Button::new("insp-copy-post-url")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .tooltip("Copy URL bài viết gốc")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.copy_text(
-                                                &page_url_copy,
-                                                "Link bài viết gốc",
-                                                window,
-                                                cx,
-                                            );
-                                        })),
                                 ),
                         ),
                 )
-                // Header Row 2: Source pill + Post title caption
+                // Caption row: source pill + post title + copy post URL
                 .child(
                     div()
                         .flex()
@@ -1250,7 +1310,6 @@ impl GameVaultApp {
                             div()
                                 .flex_shrink_0()
                                 .px_1p5()
-                                .py_0p5()
                                 .rounded_md()
                                 .bg(cx.theme().secondary)
                                 .text_xs()
@@ -1266,89 +1325,24 @@ impl GameVaultApp {
                                 .flex_1()
                                 .min_w_0()
                                 .child(remote_info.post_title),
+                        )
+                        .child(
+                            Button::new("insp-copy-post-url")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Copy).text_color(cx.theme().muted_foreground))
+                                .tooltip("Copy URL bài viết gốc")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.copy_text(&page_url_copy, "Link bài viết gốc", window, cx);
+                                })),
                         ),
                 )
-                // Full-width balanced 2-button action bar (only when links exist — never wraps awkwardly!)
-                .when(!filtered_links.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .w_full()
-                            .child(
-                                div()
-                                    .id("insp-dl-copy-all")
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1p5()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .py_1p5()
-                                    .px_2()
-                                    .rounded_lg()
-                                    .bg(cx.theme().secondary.opacity(0.85))
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().foreground)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(cx.theme().list_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.copy_all_selected_links(window, cx);
-                                    }))
-                                    .child(Icon::new(IconName::Copy).xsmall())
-                                    .child(div().truncate().child("Copy tất cả")),
-                            )
-                            .child(
-                                div()
-                                    .id("insp-dl-check-health")
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1p5()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .py_1p5()
-                                    .px_2()
-                                    .rounded_lg()
-                                    .bg(cx.theme().primary.opacity(0.14))
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(cx.theme().primary)
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(cx.theme().primary)
-                                            .text_color(cx.theme().primary_foreground)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.check_selected_links_health(window, cx);
-                                    }))
-                                    .child(if self.is_checking_links {
-                                        Spinner::new()
-                                            .xsmall()
-                                            .color(cx.theme().primary)
-                                            .into_any_element()
-                                    } else {
-                                        Icon::new(IconName::Globe).xsmall().into_any_element()
-                                    })
-                                    .child(div().truncate().child(if self.is_checking_links {
-                                        "Đang check..."
-                                    } else {
-                                        "Check link"
-                                    })),
-                            ),
-                    )
-                })
-                // Single-column spacious Download Link rows (ZERO text/icon collision at any Inspector width!)
-                .child(if filtered_links.is_empty() {
+                // Compact 1-row link items (~34px each → 7–8 hosts visible without scrolling)
+                .child(if !has_links {
                     div()
                         .p_2p5()
                         .rounded_lg()
-                        .bg(cx.theme().secondary)
+                        .bg(cx.theme().secondary.opacity(0.6))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(if hidden_count > 0 {
@@ -1363,7 +1357,7 @@ impl GameVaultApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1p5()
+                        .gap_1()
                         .children(filtered_links.into_iter().enumerate().map(|(idx, dl)| {
                             let u_copy = dl.url.clone();
                             let u_open = dl.url.clone();
@@ -1377,65 +1371,47 @@ impl GameVaultApp {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
                                 .gap_2()
                                 .w_full()
                                 .min_w_0()
-                                .px_2p5()
-                                .py_2()
-                                .rounded_xl()
-                                .bg(cx.theme().secondary.opacity(0.55))
+                                .h(px(34.))
+                                .pl_2()
+                                .pr_1()
+                                .rounded_lg()
+                                .bg(cx.theme().secondary.opacity(0.45))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(cx.theme().list_hover))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_download_link(&u_open, window, cx);
                                 }))
-                                // Left: Host badge + health pill on line 1, readable URL on line 2
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .max_w(px(118.))
+                                        .min_w_0()
+                                        .child(render_host_badge(&dl.host, dl.is_torrent)),
+                                )
+                                .when_some(health, |el, h| {
+                                    el.child(render_link_health_dot(&h, cx))
+                                })
+                                .child(
+                                    div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .min_w_0()
-                                                .child(render_host_badge(
-                                                    &dl.host,
-                                                    dl.is_torrent,
-                                                ))
-                                                .when_some(health, |el, h| {
-                                                    el.child(render_link_health_badge(&h, cx))
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .truncate()
-                                                .child(sub_label),
-                                        ),
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(sub_label),
                                 )
-                                // Right: Cohesive segmented pill tray [Copy | Open]
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap_0p5()
-                                        .p_0p5()
-                                        .rounded_lg()
-                                        .bg(cx.theme().group_box)
                                         .flex_shrink_0()
-                                        .on_mouse_down(
-                                            gpui_kit::MouseButton::Left,
-                                            |_, _, cx| cx.stop_propagation(),
-                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "insp-dl-copy-{idx}"
@@ -1445,19 +1421,8 @@ impl GameVaultApp {
                                             .icon(IconName::Copy)
                                             .tooltip("Copy link tải")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    &u_copy,
-                                                    &host_label,
-                                                    window,
-                                                    cx,
-                                                );
+                                                this.copy_text(&u_copy, &host_label, window, cx);
                                             })),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(1.))
-                                                .h(px(13.))
-                                                .bg(cx.theme().border.opacity(0.5)),
                                         )
                                         .child(
                                             Button::new(SharedString::from(format!(
@@ -1483,10 +1448,10 @@ impl GameVaultApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_1()
                             .pt_2()
                             .border_t_1()
-                            .border_color(cx.theme().border.opacity(0.45))
+                            .border_color(hairline)
                             .child(
                                 div()
                                     .text_xs()
@@ -1504,18 +1469,17 @@ impl GameVaultApp {
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
-                                    .px_2p5()
-                                    .py_2()
+                                    .px_2()
+                                    .py_1p5()
                                     .gap_2()
-                                    .rounded_xl()
-                                    .bg(cx.theme().secondary.opacity(0.55))
+                                    .rounded_lg()
+                                    .bg(cx.theme().secondary.opacity(0.45))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
-                                            .gap_0p5()
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -1539,25 +1503,12 @@ impl GameVaultApp {
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!("insp-pin-alt-{idx}")))
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .flex_shrink_0()
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_lg()
-                                            .bg(cx.theme().primary.opacity(0.14))
-                                            .text_xs()
-                                            .font_semibold()
-                                            .text_color(cx.theme().primary)
-                                            .cursor_pointer()
-                                            .hover(|s| {
-                                                s.bg(cx.theme().primary)
-                                                    .text_color(cx.theme().primary_foreground)
-                                            })
+                                        Button::new(SharedString::from(format!("insp-pin-alt-{idx}")))
+                                            .outline()
+                                            .xsmall()
+                                            .icon(IconName::Check)
+                                            .label("Ghim")
+                                            .tooltip("Ghim kết quả này làm nguồn chính rồi kiểm tra lại")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.pin_candidate_and_check(
                                                     g_id.clone(),
@@ -1566,9 +1517,7 @@ impl GameVaultApp {
                                                     window,
                                                     cx,
                                                 );
-                                            }))
-                                            .child(Icon::new(IconName::Check).xsmall())
-                                            .child("Ghim"),
+                                            })),
                                     )
                             })),
                     )
@@ -1592,6 +1541,8 @@ impl GameVaultApp {
             .p_3()
             .rounded_xl()
             .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(themes::card_hairline_border(self.data.dark_mode))
             .shadow_xs()
             .child(
                 div()
@@ -1750,230 +1701,226 @@ impl GameVaultApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pcgw_card = self.render_pcgw_fixes_card(game, accent, cx);
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
 
-        let steam_section = match game.steam_appid {
-            None => div()
+        // Single unified Steam Patch Notes card (header + body/status inside one container).
+        let appid_opt = game.steam_appid;
+        let cached_items: Option<Vec<PatchNoteItem>> =
+            appid_opt.and_then(|appid| self.patch_notes_cache.get(&appid).cloned());
+        let is_loading = self.is_loading_patch_notes;
+
+        let empty_state = |icon: IconName, text: &'static str, cx: &Context<Self>| {
+            div()
                 .flex()
-                .flex_col()
+                .flex_row()
                 .items_center()
                 .gap_2()
-                .p_4()
-                .rounded_xl()
-                .bg(cx.theme().group_box)
-                .shadow_xs()
-                .child(Icon::new(IconName::Info).text_color(cx.theme().muted_foreground))
+                .p_2p5()
+                .rounded_lg()
+                .bg(cx.theme().secondary.opacity(0.55))
                 .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .child("Chưa nhận diện Steam AppID cho Patch Notes"),
+                    Icon::new(icon)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(cx.theme().muted_foreground),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Quét lại thư viện hoặc tải ảnh bìa Steam để tự lấy Patch Notes chính thức."),
+                        .child(text),
                 )
-                .into_any_element(),
-            Some(appid) => {
-                let cached_items: Option<Vec<PatchNoteItem>> =
-                    self.patch_notes_cache.get(&appid).cloned();
-                div()
+                .into_any_element()
+        };
+
+        let steam_body: AnyElement = match appid_opt {
+            None => empty_state(
+                IconName::Info,
+                "Chưa nhận diện Steam AppID — quét lại thư viện hoặc tải ảnh bìa Steam để tự lấy Patch Notes chính thức.",
+                cx,
+            ),
+            Some(_) if is_loading => render_skeleton_cards("skel-patch", 2, cx),
+            Some(_) => match cached_items {
+                None => empty_state(
+                    IconName::RefreshCw,
+                    "Chưa có dữ liệu Patch Notes — bấm \"Làm mới\" để tải lại.",
+                    cx,
+                ),
+                Some(items) if items.is_empty() => empty_state(
+                    IconName::FileText,
+                    "Steam chưa có bài Patch Notes nào cho game này.",
+                    cx,
+                ),
+                Some(items) => div()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
-                    .w_full()
+                    .gap_1p5()
+                    .children(items.into_iter().enumerate().map(|(idx, item)| {
+                        let url = item.url.clone();
+                        let date_str = item
+                            .published_at
+                            .with_timezone(&Local)
+                            .format("%d/%m/%Y")
+                            .to_string();
+                        let feed = if item.feed_label.trim().is_empty() {
+                            "Steam News".to_string()
+                        } else {
+                            item.feed_label.clone()
+                        };
+                        let has_summary = !item.summary.trim().is_empty();
+                        let has_url = !url.trim().is_empty();
+
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2p5()
+                            .rounded_lg()
+                            .bg(cx.theme().secondary.opacity(0.5))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .rounded_md()
+                                                    .bg(cx.theme().group_box)
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(feed),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(Icon::new(IconName::Calendar).xsmall())
+                                                    .child(date_str),
+                                            ),
+                                    )
+                                    .when(has_url, |el| {
+                                        el.child(
+                                            Button::new(SharedString::from(format!(
+                                                "insp-patch-read-{idx}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ExternalLink)
+                                            .tooltip("Đọc chi tiết trên Steam")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_target(&url, window, cx);
+                                            })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
+                                    .child(item.title),
+                            )
+                            .when(has_summary, |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(item.summary),
+                                )
+                            })
+                    }))
+                    .into_any_element(),
+            },
+        };
+
+        let steam_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w_full()
+            .min_w_0()
+            .rounded_xl()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(hairline)
+            .shadow_xs()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .min_w_0()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .p_2p5()
-                            .rounded_xl()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(Icon::new(IconName::BookOpen).xsmall().text_color(accent))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(Icon::new(IconName::BookOpen).xsmall().text_color(accent))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .child(format!("Steam Patch Notes • #{appid}")),
-                                    ),
+                                    .text_xs()
+                                    .font_semibold()
+                                    .truncate()
+                                    .child("Steam Patch Notes"),
                             )
-                            .child(
-                                Button::new("insp-patch-refresh")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .loading(self.is_loading_patch_notes)
-                                    .label("Làm mới")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.fetch_patch_notes_for_selected(true, window, cx);
-                                    })),
-                            ),
+                            .when_some(appid_opt, |el, appid| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("#{appid}")),
+                                )
+                            }),
                     )
-                    .child(if self.is_loading_patch_notes {
-                        render_skeleton_cards("skel-patch", 2, cx)
-                    } else {
-                        match cached_items {
-                            None => div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_2()
-                                .p_4()
-                                .rounded_xl()
-                                .bg(cx.theme().group_box)
-                                .shadow_xs()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Chưa tải Patch Notes cho game này."),
-                                )
-                                .child(
-                                    Button::new("insp-patch-load-now")
-                                        .primary()
-                                        .xsmall()
-                                        .icon(IconName::RefreshCw)
-                                        .label("Tải Patch Notes ngay")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.fetch_patch_notes_for_selected(true, window, cx);
-                                        })),
-                                )
-                                .into_any_element(),
-                            Some(items) if items.is_empty() => div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1p5()
-                                .p_4()
-                                .rounded_xl()
-                                .bg(cx.theme().group_box)
-                                .shadow_xs()
-                                .child(
-                                    Icon::new(IconName::FileText)
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Steam chưa có bài Patch Notes nào cho game này."),
-                                )
-                                .into_any_element(),
-                            Some(items) => div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .children(items.into_iter().enumerate().map(|(idx, item)| {
-                                    let url = item.url.clone();
-                                    let date_str = item
-                                        .published_at
-                                        .with_timezone(&Local)
-                                        .format("%d/%m/%Y")
-                                        .to_string();
-                                    let has_feed = !item.feed_label.trim().is_empty();
-                                    let has_summary = !item.summary.trim().is_empty();
-                                    let has_url = !url.trim().is_empty();
-
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .p_3()
-                                        .rounded_xl()
-                                        .bg(cx.theme().group_box)
-                                        .shadow_xs()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_1p5()
-                                                .child(
-                                                    Tag::secondary()
-                                                        .small()
-                                                        .child(if has_feed {
-                                                            item.feed_label
-                                                        } else {
-                                                            "Steam News".to_string()
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(Icon::new(IconName::Calendar).xsmall())
-                                                        .child(date_str),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_semibold()
-                                                .child(item.title),
-                                        )
-                                        .when(has_summary, |el| {
-                                            el.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(item.summary),
-                                            )
-                                        })
-                                        .when(has_url, |el| {
-                                            el.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .justify_end()
-                                                    .pt_1()
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "insp-patch-read-{idx}"
-                                                        )))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::ExternalLink)
-                                                        .label("Đọc chi tiết")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.open_target(&url, window, cx);
-                                                            },
-                                                        )),
-                                                    ),
-                                            )
-                                        })
-                                }))
-                                .into_any_element(),
-                        }
-                    })
-                    .into_any_element()
-            }
-        };
+                    .when(appid_opt.is_some(), |el| {
+                        el.child(
+                            Button::new("insp-patch-refresh")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .loading(is_loading)
+                                .label("Làm mới")
+                                .tooltip("Tải lại Patch Notes mới nhất từ Steam")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.fetch_patch_notes_for_selected(true, window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(steam_body)
+            .into_any_element();
 
         let viethoa_card = self.render_inspector_viethoa_card(game, accent, cx);
 
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2p5()
             .w_full()
             .min_w_0()
             .child(viethoa_card)
@@ -1996,10 +1943,12 @@ impl GameVaultApp {
         div()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_2()
             .p_3()
             .rounded_xl()
             .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(themes::card_hairline_border(self.data.dark_mode))
             .shadow_xs()
             .child(
                 div()
@@ -2033,7 +1982,7 @@ impl GameVaultApp {
                             .flex_shrink_0()
                             .child(
                                 Button::new("insp-pcgw-refresh")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .loading(self.is_loading_pcgw)
@@ -2206,8 +2155,9 @@ impl GameVaultApp {
                     )
                     .child(
                         Button::new("insp-pcgw-load-btn")
-                            .primary()
+                            .outline()
                             .xsmall()
+                            .icon(IconName::RefreshCw)
                             .label("Tải mẹo fix")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.fetch_pcgw_for_selected(true, window, cx);
@@ -2282,6 +2232,8 @@ impl GameVaultApp {
                     .p_3()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(themes::card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .child(
                         div()
@@ -2595,6 +2547,8 @@ impl GameVaultApp {
                     .p_3()
                     .rounded_xl()
                     .bg(cx.theme().group_box)
+                    .border_1()
+                    .border_color(themes::card_hairline_border(self.data.dark_mode))
                     .shadow_xs()
                     .child(
                         div()
@@ -2930,6 +2884,8 @@ impl GameVaultApp {
             .p_3()
             .rounded_xl()
             .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(themes::card_hairline_border(self.data.dark_mode))
             .shadow_xs()
             .child(
                 div()
@@ -3117,31 +3073,28 @@ impl GameVaultApp {
             .map(|&c| (c, self.data.table_prefs.width_of(c)))
             .collect();
         // Exact total width so headers and rows align 1-to-1 during horizontal scroll & column resize
+        // (+12px right gutter so the vertical scrollbar never covers the ↻ icon in the Actions column)
         let total_table_w: f32 =
-            24.0 + 28.0 + col_widths.iter().map(|(_, w)| *w + 8.0).sum::<f32>();
+            24.0 + 12.0 + 28.0 + col_widths.iter().map(|(_, w)| *w + 8.0).sum::<f32>();
         let active_resize_col = self.resizing_table_col.map(|(c, _, _)| c);
         let active_sort = self.data.sort_by;
         let active_sort_dir = self.data.sort_dir;
+        // Top-level table lives in a height-bounded viewport → header stays pinned while the body scrolls.
+        let sticky_header = show_drive_col;
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w(px(total_table_w))
-            .rounded_xl()
-            .shadow_xs()
-            .overflow_hidden()
-            .bg(cx.theme().group_box)
-            .child(
-                // Resizable & Sortable Table Header Row
-                div()
+        let header = div()
                     .flex()
                     .flex_row()
+                    .flex_shrink_0()
                     .items_center()
                     .w_full()
                     .h(px(36.))
-                    .px_3()
+                    .pl_3()
+                    .pr(px(24.))
                     .bg(cx.theme().secondary.opacity(0.8))
+                    .border_b_1()
+                    .border_color(hairline)
                     .text_xs()
                     .font_semibold()
                     .text_color(cx.theme().muted_foreground)
@@ -3201,7 +3154,10 @@ impl GameVaultApp {
                                         s.text_color(cx.theme().foreground)
                                             .bg(cx.theme().list_hover.opacity(0.6))
                                     })
-                                    .when(right_align, |d| d.justify_end())
+                                    .when(right_align && col != TableColumn::Actions, |d| {
+                                        d.justify_end().pr_2()
+                                    })
+                                    .when(col == TableColumn::Actions, |d| d.justify_end())
                                     .when(sort_opt.is_some(), |d| {
                                         let sk = sort_opt.unwrap();
                                         d.on_click(cx.listener(move |this, _, _, cx| {
@@ -3280,9 +3236,9 @@ impl GameVaultApp {
                                             }),
                                     ),
                             )
-                    })),
-            )
-            .children(games.into_iter().enumerate().map(|(idx, game)| {
+                    }));
+
+        let rows: Vec<AnyElement> = games.into_iter().enumerate().map(|(idx, game)| {
                 let is_selected = self.selected_game_id.as_deref() == Some(game.id.as_str());
                 let is_bulk_checked = self.selected_bulk_ids.contains(&game.id);
                 let is_running = self.running_game_id.as_deref() == Some(game.id.as_str());
@@ -3305,8 +3261,10 @@ impl GameVaultApp {
 
                 div()
                     .id(SharedString::from(format!("tbl-row-{}", game.id)))
+                    .group("tbl-row")
                     .flex()
                     .flex_row()
+                    .flex_shrink_0()
                     .items_center()
                     .w_full()
                     .h(px(42.))
@@ -3354,8 +3312,39 @@ impl GameVaultApp {
                             cx,
                         )
                     }))
-            }))
-            .into_any_element()
+                    .into_any_element()
+            }).collect();
+
+        let root = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w(px(total_table_w))
+            .rounded_xl()
+            .shadow_xs()
+            .overflow_hidden()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(hairline);
+
+        if sticky_header {
+            // Sticky header: the header row sits outside the vertical scroll area, so it never moves
+            // while scrolling 125+ games. Horizontal scroll (parent) still moves header + body together.
+            root.h_full()
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .pr_3()
+                        .child(div().flex().flex_col().w_full().children(rows))
+                        .overflow_y_scrollbar(),
+                )
+                .into_any_element()
+        } else {
+            root.child(header).children(rows).into_any_element()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3427,7 +3416,7 @@ impl GameVaultApp {
                     .unwrap_or_else(|| "—".to_string());
                 div()
                     .w(px(cell_w))
-                    .pr_2()
+                    .pr_4()
                     .flex_shrink_0()
                     .overflow_hidden()
                     .text_xs()
@@ -3555,14 +3544,9 @@ impl GameVaultApp {
                 let store_ahead_of_web = web_dt
                     .is_some_and(|w| off.updated_at.timestamp() > w.timestamp() + 3 * 86_400);
 
-                let (badge_bg, badge_fg) = if off.matched_web_version {
-                    (cx.theme().success.opacity(0.16), cx.theme().success)
-                } else if store_ahead_of_web {
-                    (cx.theme().warning.opacity(0.16), cx.theme().warning)
-                } else {
-                    (cx.theme().secondary, cx.theme().muted_foreground)
-                };
-
+                // Calm, pill-free cell: date + muted store label ("Steam ✓" / "GOG").
+                // Only a tiny warning dot when the store is newer than the web post —
+                // the Status column stays the only column with loud colored pills.
                 div()
                     .flex()
                     .flex_row()
@@ -3572,32 +3556,33 @@ impl GameVaultApp {
                     .pr_2()
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .when(store_ahead_of_web, |el| {
+                        el.child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(cx.theme().warning),
+                        )
+                    })
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_xs()
-                            .truncate()
-                            .when(store_ahead_of_web, |el| {
-                                el.font_medium().text_color(cx.theme().warning)
-                            })
-                            .when(!store_ahead_of_web && off.matched_web_version, |el| {
-                                el.font_medium().text_color(cx.theme().foreground)
-                            })
-                            .when(!store_ahead_of_web && !off.matched_web_version, |el| {
-                                el.text_color(cx.theme().muted_foreground)
+                            .text_color(if off.matched_web_version {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
                             })
                             .child(dt_str),
                     )
                     .when(!store_badge.is_empty(), |el| {
                         el.child(
                             div()
-                                .flex_shrink_0()
-                                .px_1()
-                                .py_0p5()
-                                .rounded_md()
-                                .bg(badge_bg)
+                                .min_w_0()
                                 .text_xs()
-                                .font_medium()
-                                .text_color(badge_fg)
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground.opacity(0.85))
                                 .child(if off.matched_web_version {
                                     format!("{store_badge} ✓")
                                 } else {
@@ -3783,7 +3768,7 @@ impl GameVaultApp {
                     .items_center()
                     .justify_end()
                     .w(px(cell_w))
-                    .pr_2()
+                    .pr_4()
                     .flex_shrink_0()
                     .overflow_hidden()
                     .child(if cnt > 0 {
@@ -3815,7 +3800,7 @@ impl GameVaultApp {
                 };
                 div()
                     .w(px(cell_w))
-                    .pr_2()
+                    .pr_4()
                     .flex_shrink_0()
                     .overflow_hidden()
                     .text_xs()
@@ -3921,6 +3906,10 @@ impl GameVaultApp {
                 let gid_play = game.id.clone();
                 let gid_fav = game.id.clone();
                 let gid_check = game.id.clone();
+                let row_is_selected =
+                    self.selected_game_id.as_deref() == Some(game.id.as_str());
+                // Quiet at rest (0.55), full strength on row hover / selection / activity.
+                let dim_at_rest = !row_is_selected && !is_running && !is_checking;
                 div()
                     .w(px(cell_w))
                     .pr_1()
@@ -3930,6 +3919,10 @@ impl GameVaultApp {
                     .justify_end()
                     .gap_0p5()
                     .flex_shrink_0()
+                    .when(dim_at_rest, |el| {
+                        el.opacity(0.55)
+                            .group_hover("tbl-row", |s| s.opacity(1.0))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(has_exe, |row| {
                         row.child(
@@ -4102,6 +4095,41 @@ fn render_skeleton_cards(
         .into_any_element()
 }
 
+/// Compact health indicator for 1-row link items (icon-first, keeps rows at ~34px).
+fn render_link_health_dot(health: &LinkHealth, cx: &Context<GameVaultApp>) -> AnyElement {
+    let base = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .flex_shrink_0()
+        .text_xs();
+    match health {
+        LinkHealth::Checking => base
+            .child(Spinner::new().xsmall().color(cx.theme().info))
+            .into_any_element(),
+        LinkHealth::Alive => base
+            .text_color(cx.theme().success)
+            .child(Icon::new(IconName::CircleCheck).xsmall())
+            .into_any_element(),
+        LinkHealth::Dead(_) => base
+            .text_color(cx.theme().danger)
+            .font_medium()
+            .child(Icon::new(IconName::CircleX).xsmall())
+            .child("Chết")
+            .into_any_element(),
+        LinkHealth::Unknown => base
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(cx.theme().muted_foreground.opacity(0.6)),
+            )
+            .into_any_element(),
+    }
+}
+
+#[allow(dead_code)]
 fn render_link_health_badge(health: &LinkHealth, cx: &Context<GameVaultApp>) -> AnyElement {
     match health {
         LinkHealth::Checking => div()

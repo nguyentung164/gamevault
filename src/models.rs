@@ -724,6 +724,251 @@ impl TablePreferences {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum AiProviderKind {
+    /// Tài khoản Claude Pro / Max thông qua Claude Code CLI (`claude -p`).
+    ClaudeSubCli,
+    /// Tài khoản ChatGPT Plus / Pro / Team thông qua OpenAI Codex CLI (`codex exec`).
+    ChatGptSubCli,
+    /// Tài khoản Google / Gemini Pro thông qua Gemini CLI (`gemini -p`).
+    GeminiSubCli,
+    /// Tài khoản GitHub Copilot thông qua Copilot CLI (`copilot` / `gh copilot`).
+    CopilotSubCli,
+    /// Ollama chạy cục bộ không cần API key (`http://127.0.0.1:11434/v1`).
+    OllamaLocal,
+    /// Endpoint chuẩn OpenAI-compatible (LM Studio, Sub Proxy cục bộ, DeepSeek, Groq, OpenRouter...).
+    OpenAiCompatible,
+    /// OpenAI API dùng API key trực tiếp.
+    OpenAiApi,
+    /// Anthropic Claude API dùng API key trực tiếp.
+    AnthropicApi,
+    /// Google Gemini API dùng API key trực tiếp.
+    GeminiApi,
+    /// Google Translate miễn phí (không cần tài khoản hay API key).
+    #[default]
+    GoogleFree,
+}
+
+impl AiProviderKind {
+    pub const SUBSCRIPTION_CLIS: [Self; 4] = [
+        Self::ClaudeSubCli,
+        Self::ChatGptSubCli,
+        Self::GeminiSubCli,
+        Self::CopilotSubCli,
+    ];
+
+    #[allow(dead_code)]
+    pub const LOCAL_AND_PROXY: [Self; 2] = [Self::OllamaLocal, Self::OpenAiCompatible];
+
+    #[allow(dead_code)]
+    pub const API_KEY_PROVIDERS: [Self; 3] =
+        [Self::OpenAiApi, Self::AnthropicApi, Self::GeminiApi];
+
+    #[allow(dead_code)]
+    pub const ALL: [Self; 10] = [
+        Self::ClaudeSubCli,
+        Self::ChatGptSubCli,
+        Self::GeminiSubCli,
+        Self::CopilotSubCli,
+        Self::OllamaLocal,
+        Self::OpenAiCompatible,
+        Self::OpenAiApi,
+        Self::AnthropicApi,
+        Self::GeminiApi,
+        Self::GoogleFree,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeSubCli => "Claude Pro/Max (Sub CLI)",
+            Self::ChatGptSubCli => "ChatGPT Plus/Pro (Codex Sub)",
+            Self::GeminiSubCli => "Gemini Pro/Google (Sub CLI)",
+            Self::CopilotSubCli => "GitHub Copilot (Sub CLI)",
+            Self::OllamaLocal => "Ollama (Local LLM)",
+            Self::OpenAiCompatible => "Custom / Sub Proxy (OpenAI API)",
+            Self::OpenAiApi => "OpenAI API Key",
+            Self::AnthropicApi => "Anthropic API Key",
+            Self::GeminiApi => "Gemini API Key",
+            Self::GoogleFree => "Google Translate (Miễn phí)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::ClaudeSubCli => "Claude Sub",
+            Self::ChatGptSubCli => "ChatGPT Sub",
+            Self::GeminiSubCli => "Gemini Sub",
+            Self::CopilotSubCli => "Copilot Sub",
+            Self::OllamaLocal => "Ollama",
+            Self::OpenAiCompatible => "Sub Proxy/Custom",
+            Self::OpenAiApi => "OpenAI API",
+            Self::AnthropicApi => "Claude API",
+            Self::GeminiApi => "Gemini API",
+            Self::GoogleFree => "Google Free",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn category_badge(self) -> &'static str {
+        match self {
+            Self::ClaudeSubCli
+            | Self::ChatGptSubCli
+            | Self::GeminiSubCli
+            | Self::CopilotSubCli => "Gói Sub",
+            Self::OllamaLocal | Self::OpenAiCompatible => "Local / Proxy",
+            Self::OpenAiApi | Self::AnthropicApi | Self::GeminiApi => "API Key",
+            Self::GoogleFree => "Miễn phí",
+        }
+    }
+
+    pub fn is_sub_cli(self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeSubCli | Self::ChatGptSubCli | Self::GeminiSubCli | Self::CopilotSubCli
+        )
+    }
+
+    pub fn needs_api_key(self) -> bool {
+        matches!(self, Self::OpenAiApi | Self::AnthropicApi | Self::GeminiApi)
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::ClaudeSubCli => "sonnet",
+            Self::ChatGptSubCli => "",
+            Self::GeminiSubCli => "",
+            Self::CopilotSubCli => "",
+            Self::OllamaLocal => "qwen2.5:7b",
+            Self::OpenAiCompatible => "gpt-4o-mini",
+            Self::OpenAiApi => "gpt-4o-mini",
+            Self::AnthropicApi => "claude-sonnet-4-5",
+            Self::GeminiApi => "gemini-2.5-flash",
+            Self::GoogleFree => "",
+        }
+    }
+
+    pub fn default_endpoint(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "http://127.0.0.1:11434/v1/chat/completions",
+            Self::OpenAiCompatible => "http://127.0.0.1:8317/v1/chat/completions",
+            Self::OpenAiApi => "https://api.openai.com/v1/chat/completions",
+            Self::AnthropicApi => "https://api.anthropic.com/v1/messages",
+            Self::GeminiApi => "https://generativelanguage.googleapis.com/v1beta",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TranslationTone {
+    #[default]
+    Auto,
+    Modern,
+    Fantasy,
+    Wuxia,
+    SciFi,
+    VisualNovel,
+}
+
+impl TranslationTone {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Modern,
+        Self::Fantasy,
+        Self::Wuxia,
+        Self::SciFi,
+        Self::VisualNovel,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Tự động theo ngữ cảnh",
+            Self::Modern => "Hiện đại / Tự nhiên (Tôi - Bạn)",
+            Self::Fantasy => "Huyền huyễn / RPG (Ta - Ngươi)",
+            Self::Wuxia => "Kiếm hiệp / Cổ trang (Tại hạ - Các hạ)",
+            Self::SciFi => "Khoa học viễn tưởng / Quân sự",
+            Self::VisualNovel => "Visual Novel / Anime giàu cảm xúc",
+        }
+    }
+
+    pub fn prompt_hint(self) -> &'static str {
+        match self {
+            Self::Auto => "Dùng văn phong game tự nhiên, mượt mà, phù hợp ngữ cảnh nhân vật.",
+            Self::Modern => "Dùng văn phong hiện đại, tự nhiên, xưng hô Tôi/Cậu/Anh/Em tùy ngữ cảnh.",
+            Self::Fantasy => "Dùng văn phong RPG Fantasy/Huyền huyễn, xưng hô Ta/Ngươi hoặc Ta/Các ngươi tự nhiên, giữ hào khí.",
+            Self::Wuxia => "Dùng văn phong Kiếm hiệp/Cổ trang Hán-Việt mượt mà, xưng hô Tại hạ/Các hạ/Huynh/Muội.",
+            Self::SciFi => "Dùng văn phong Sci-Fi/Kỹ thuật/Quân sự gọn gàng, chính xác, súc tích.",
+            Self::VisualNovel => "Dùng văn phong Visual Novel/Anime giàu cảm xúc, đối thoại tự nhiên như người Việt nói.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiTranslatorConfig {
+    #[serde(default)]
+    pub provider: AiProviderKind,
+    /// Model name (optional for CLI tools — empty uses CLI's logged-in subscription default).
+    #[serde(default)]
+    pub model: String,
+    /// Custom base URL / chat completions endpoint for Ollama, OpenAI-compatible or local sub proxy.
+    #[serde(default = "default_ai_endpoint")]
+    pub endpoint_url: String,
+    /// Optional API key (required for direct API providers, optional for local proxies).
+    #[serde(default)]
+    pub api_key: String,
+    /// Optional explicit executable path for subscription CLI (`claude`, `codex`, `gemini`, `copilot`).
+    #[serde(default)]
+    pub cli_path_override: String,
+    /// Source language hint (`auto`, `en`, `ja`, `zh-CN`, `ko`).
+    #[serde(default = "default_source_lang")]
+    pub source_lang: String,
+    /// Game dialogue translation tone / style.
+    #[serde(default)]
+    pub tone: TranslationTone,
+    /// Glossary rules, one per line: `Term = Nghĩa giữ cố định` or `KeepName`.
+    #[serde(default)]
+    pub glossary: String,
+    /// Number of strings per AI batch request (default 20).
+    #[serde(default = "default_ai_batch_size")]
+    pub batch_size: usize,
+    /// Port for the GameVault Local AI Translation Bridge (used by XUnity.AutoTranslator CustomTranslate).
+    #[serde(default = "default_bridge_port")]
+    pub bridge_port: u16,
+}
+
+fn default_ai_endpoint() -> String {
+    "http://127.0.0.1:11434/v1/chat/completions".to_string()
+}
+
+fn default_source_lang() -> String {
+    "en".to_string()
+}
+
+fn default_ai_batch_size() -> usize {
+    20
+}
+
+fn default_bridge_port() -> u16 {
+    18765
+}
+
+impl Default for AiTranslatorConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProviderKind::GoogleFree,
+            model: String::new(),
+            endpoint_url: default_ai_endpoint(),
+            api_key: String::new(),
+            cli_path_override: String::new(),
+            source_lang: default_source_lang(),
+            tone: TranslationTone::Auto,
+            glossary: String::new(),
+            batch_size: default_ai_batch_size(),
+            bridge_port: default_bridge_port(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppData {
     #[serde(default)]
@@ -776,6 +1021,8 @@ pub struct AppData {
     pub skipped_app_version: Option<String>,
     #[serde(default)]
     pub table_prefs: TablePreferences,
+    #[serde(default)]
+    pub viethoa_ai_config: AiTranslatorConfig,
 }
 
 fn default_dark_mode() -> bool {
@@ -819,6 +1066,7 @@ impl Default for AppData {
             auto_check_app_updates: true,
             skipped_app_version: None,
             table_prefs: TablePreferences::default(),
+            viethoa_ai_config: AiTranslatorConfig::default(),
         }
     }
 }

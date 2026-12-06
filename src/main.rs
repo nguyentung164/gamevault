@@ -14,6 +14,8 @@ mod release_feed;
 mod save_manager;
 mod scanner;
 mod scraper_engine;
+#[cfg(debug_assertions)]
+mod shot_tour;
 mod steam_art;
 mod steam_news;
 mod storage;
@@ -28,9 +30,15 @@ mod ui_overlays;
 mod ui_sections;
 mod ui_uninstaller;
 mod ui_viethoa;
+mod ui_viethoa_lab;
 mod uninstaller;
 mod version;
 mod viethoa;
+mod viethoa_ai;
+mod viethoa_patch;
+mod viethoa_tech;
+mod viethoa_translator;
+mod viethoa_unity;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
@@ -76,7 +84,11 @@ fn main() {
 
             themes::apply_theme_preset(initial_preset, initial_font, initial_font_size, None, cx);
 
-            let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);
+            let bounds = if cfg!(debug_assertions) && std::env::var_os("GAMEVAULT_SHOT_TOUR").is_some() {
+                Bounds::centered(None, size(px(1440.), px(900.)), cx)
+            } else {
+                Bounds::centered(None, size(px(1320.), px(820.)), cx)
+            };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(760.), px(540.))),

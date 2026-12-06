@@ -29,8 +29,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Render,
-    ScrollHandle, Styled as _, Subscription, UniformListScrollHandle, Window, div, hsla,
-    prelude::FluentBuilder as _,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, hsla, prelude::FluentBuilder as _,
 };
 use rayon::prelude::*;
 use reqwest::Client;
@@ -86,10 +86,65 @@ pub enum ActiveTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdatesSubTab {
+    #[default]
+    UpdateAvailable,
+    NeedsReview,
+    StoreNewer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Downloads,
+    Scanning,
+    Tray,
+    Updates,
+    Shortcuts,
+    About,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 7] = [
+        Self::Appearance,
+        Self::Downloads,
+        Self::Scanning,
+        Self::Tray,
+        Self::Updates,
+        Self::Shortcuts,
+        Self::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Giao diện",
+            Self::Downloads => "Tải xuống & Host",
+            Self::Scanning => "Quét & Theo dõi",
+            Self::Tray => "Khay & Thông báo",
+            Self::Updates => "Cập nhật app",
+            Self::Shortcuts => "Phím tắt",
+            Self::About => "Giới thiệu",
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VietHoaSubTab {
     #[default]
     Search,
     LibraryScan,
+    TechLab,
+    AiHub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,6 +222,7 @@ pub enum InspectorTab {
     History,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFilter {
     All,
@@ -229,6 +285,16 @@ pub struct GameVaultApp {
     pub focus_handle: FocusHandle,
 
     pub active_tab: ActiveTab,
+    pub updates_sub_tab: UpdatesSubTab,
+    pub settings_section: SettingsSection,
+    pub settings_search_query: String,
+    pub settings_search_input: Entity<InputState>,
+    pub sites_add_drawer_open: bool,
+    pub cleaner_enabled_kinds: HashSet<JunkKind>,
+    pub cleaner_drive_filter: Option<String>,
+    pub hero_featured_index: usize,
+    pub toast_message: Option<(ToastTone, String, u64)>,
+    pub toast_seq: u64,
     pub status_filter: StatusFilter,
     pub favorites_only: bool,
     pub play_status_filter: Option<PlayStatus>,
@@ -305,6 +371,44 @@ pub struct GameVaultApp {
     pub is_scanning_viethoa_library: bool,
     pub viethoa_game_cache: HashMap<String, crate::viethoa::VietHoaSearchReport>,
     pub is_loading_game_viethoa: bool,
+
+    // VietHoa Tech Scanner, 1-Click Unity Auto-Translator, Built-in AI/Sub Translator & Patch Rollback state
+    pub viethoa_tech_report: Option<crate::viethoa_tech::LibraryTechReport>,
+    pub viethoa_tech_cache: HashMap<String, crate::viethoa_tech::GameTechProfile>,
+    pub is_scanning_viethoa_tech: bool,
+    pub viethoa_tech_selected_game_id: Option<String>,
+    pub viethoa_tech_feasibility_filter: Option<crate::viethoa_tech::FeasibilityLevel>,
+    pub viethoa_tech_engine_filter: Option<crate::viethoa_tech::GameEngineKind>,
+    pub viethoa_tech_search_query: String,
+    pub viethoa_tech_search_input: Entity<InputState>,
+    pub viethoa_selected_files: HashSet<PathBuf>,
+    pub viethoa_game_patches: HashMap<String, Vec<crate::viethoa_patch::InstalledPatchRecord>>,
+    pub viethoa_managed_patch_game_ids: HashSet<String>,
+    pub is_installing_unity_auto: bool,
+    pub unity_auto_status: Option<String>,
+    pub unity_auto_endpoint: crate::viethoa_unity::UnityAutoEndpoint,
+    pub is_translating_files: bool,
+    pub translation_progress: Option<(usize, usize, String)>,
+    pub last_translation_summary: Option<crate::viethoa_translator::FileTranslationSummary>,
+    pub web_prompt_session: Option<crate::viethoa_translator::WebPromptSession>,
+    pub web_prompt_response_input: Entity<InputState>,
+    pub detected_sub_clis: Vec<crate::viethoa_ai::DetectedCliStatus>,
+    pub is_testing_ai: bool,
+    pub ai_test_output: Option<Result<String, String>>,
+    pub ai_show_api_key: bool,
+    pub ai_bridge_handle: Option<crate::viethoa_ai::LocalBridgeHandle>,
+    pub ai_model_input: Entity<InputState>,
+    pub ai_endpoint_input: Entity<InputState>,
+    pub ai_api_key_input: Entity<InputState>,
+    pub ai_cli_path_input: Entity<InputState>,
+    pub ai_glossary_input: Entity<InputState>,
+    pub ai_bridge_port_input: Entity<InputState>,
+    pub ai_test_sample_input: Entity<InputState>,
+    pub viethoa_ai_drawer_open: bool,
+    pub viethoa_studio_step: u8,
+    pub viethoa_show_tech_details: bool,
+    pub viethoa_show_hard_group: bool,
+    pub viethoa_show_advanced_ai: bool,
 
     // Persistent Scroll Handles across all tabs + virtualized Library List (B1)
     pub library_scroll: ScrollHandle,
@@ -396,7 +500,10 @@ impl GameVaultApp {
         let focus_handle = cx.focus_handle();
 
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Tìm game... (Ctrl+F)")
+            InputState::new(window, cx).placeholder("Lọc trong danh sách... (Ctrl+F)")
+        });
+        let settings_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Tìm cài đặt...")
         });
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Tìm game, phiên bản hoặc nguồn...")
@@ -418,6 +525,50 @@ impl GameVaultApp {
         let viethoa_search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Nhập tên game muốn tìm Việt hóa (VD: Hades II, Witcher 3, Red Dead)...")
+        });
+        let viethoa_tech_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Lọc nhanh game theo tên hoặc engine trong Tech Lab...")
+        });
+        let web_prompt_response_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Dán JSON kết quả dịch từ ChatGPT / Claude / Gemini Web vào đây...")
+        });
+        let init_ai = data.viethoa_ai_config.clone();
+        let ai_model_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Để trống = model mặc định của gói Sub / Provider")
+                .default_value(init_ai.model.clone())
+        });
+        let ai_endpoint_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("VD: http://127.0.0.1:11434/v1/chat/completions hoặc URL Sub Proxy")
+                .default_value(init_ai.endpoint_url.clone())
+        });
+        let ai_api_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Chỉ cần khi dùng API Key trực tiếp (để trống nếu dùng gói Sub / Ollama)")
+                .default_value(init_ai.api_key.clone())
+        });
+        let ai_cli_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Tự động tìm trên máy (tuỳ chọn nhập đường dẫn claude/codex/gemini/copilot)")
+                .default_value(init_ai.cli_path_override.clone())
+        });
+        let ai_glossary_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("VD: Hero=Anh Hùng; Gold=Vàng; Mana=Pháp Lực (phân cách bằng dấu ; hoặc dòng)")
+                .default_value(init_ai.glossary.clone())
+        });
+        let ai_bridge_port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("18765")
+                .default_value(init_ai.bridge_port.to_string())
+        });
+        let ai_test_sample_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Nhập câu thoại game mẫu để test dịch...")
+                .default_value("Welcome, traveler! Press [E] to speak with \\N[1] and claim 500 Gold.")
         });
         let new_tag_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Thêm thẻ mới (VD: Việt hóa, Co-op)...")
@@ -543,6 +694,28 @@ impl GameVaultApp {
                 }
             });
 
+        let viethoa_tech_search_sub = cx.subscribe_in(
+            &viethoa_tech_search_input,
+            window,
+            |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.viethoa_tech_search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+
+        let settings_search_sub = cx.subscribe_in(
+            &settings_search_input,
+            window,
+            |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings_search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+
         let selected_game_id = data.games.first().map(|g| g.id.clone());
 
         let mut app = Self {
@@ -550,7 +723,24 @@ impl GameVaultApp {
             runtime,
             http_client,
             focus_handle,
-            active_tab: ActiveTab::Library,
+            active_tab: ActiveTab::Dashboard,
+            updates_sub_tab: UpdatesSubTab::UpdateAvailable,
+            settings_section: SettingsSection::Appearance,
+            settings_search_query: String::new(),
+            settings_search_input,
+            sites_add_drawer_open: false,
+            cleaner_enabled_kinds: [
+                JunkKind::RedistFolder,
+                JunkKind::OriginalBackup,
+                JunkKind::LeftoverArchive,
+                JunkKind::ForeignLanguagePack,
+            ]
+            .into_iter()
+            .collect(),
+            cleaner_drive_filter: None,
+            hero_featured_index: 0,
+            toast_message: None,
+            toast_seq: 0,
             status_filter: StatusFilter::All,
             favorites_only: false,
             play_status_filter: None,
@@ -611,6 +801,42 @@ impl GameVaultApp {
             is_scanning_viethoa_library: false,
             viethoa_game_cache: HashMap::new(),
             is_loading_game_viethoa: false,
+            viethoa_tech_report: None,
+            viethoa_tech_cache: HashMap::new(),
+            is_scanning_viethoa_tech: false,
+            viethoa_tech_selected_game_id: None,
+            viethoa_tech_feasibility_filter: None,
+            viethoa_tech_engine_filter: None,
+            viethoa_tech_search_query: String::new(),
+            viethoa_tech_search_input,
+            viethoa_selected_files: HashSet::new(),
+            viethoa_game_patches: HashMap::new(),
+            viethoa_managed_patch_game_ids: crate::viethoa_patch::list_all_managed_patch_game_ids(),
+            is_installing_unity_auto: false,
+            unity_auto_status: None,
+            unity_auto_endpoint: crate::viethoa_unity::UnityAutoEndpoint::GameVaultAiBridge,
+            is_translating_files: false,
+            translation_progress: None,
+            last_translation_summary: None,
+            web_prompt_session: None,
+            web_prompt_response_input,
+            detected_sub_clis: Vec::new(),
+            is_testing_ai: false,
+            ai_test_output: None,
+            ai_show_api_key: false,
+            ai_bridge_handle: None,
+            ai_model_input,
+            ai_endpoint_input,
+            ai_api_key_input,
+            ai_cli_path_input,
+            ai_glossary_input,
+            ai_bridge_port_input,
+            ai_test_sample_input,
+            viethoa_ai_drawer_open: false,
+            viethoa_studio_step: 1,
+            viethoa_show_tech_details: false,
+            viethoa_show_hard_group: false,
+            viethoa_show_advanced_ai: false,
             library_scroll: ScrollHandle::new(),
             library_list_scroll: UniformListScrollHandle::new(),
             dashboard_scroll: ScrollHandle::new(),
@@ -677,6 +903,8 @@ impl GameVaultApp {
                 quick_ver_sub,
                 steam_picker_sub,
                 viethoa_search_sub,
+                viethoa_tech_search_sub,
+                settings_search_sub,
             ],
         };
 
@@ -690,36 +918,46 @@ impl GameVaultApp {
             app.refresh_selected_save_backups();
         }
 
-        // Start Windows System Tray + intercept Close (×) when minimize_to_tray is enabled
-        app.init_system_tray(window, cx);
-        let app_weak_close = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_window, cx| {
-            if let Some(ent) = app_weak_close.upgrade() {
-                let state = ent.read(cx);
-                if state.data.minimize_to_tray && !state.force_quit {
-                    if let Some(tray) = state.tray_controller.as_ref() {
-                        if tray.hide_main_window() {
-                            return false;
+        #[cfg(debug_assertions)]
+        let shot_tour = crate::shot_tour::is_shot_tour_active();
+        #[cfg(not(debug_assertions))]
+        let shot_tour = false;
+
+        if !shot_tour {
+            // Start Windows System Tray + intercept Close (×) when minimize_to_tray is enabled
+            app.init_system_tray(window, cx);
+            let app_weak_close = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |_window, cx| {
+                if let Some(ent) = app_weak_close.upgrade() {
+                    let state = ent.read(cx);
+                    if state.data.minimize_to_tray && !state.force_quit {
+                        if let Some(tray) = state.tray_controller.as_ref() {
+                            if tray.hide_main_window() {
+                                return false;
+                            }
                         }
                     }
                 }
+                true
+            });
+
+            // Start optional background folder watcher & periodic auto-check scheduler
+            app.restart_folder_watcher(window, cx);
+            app.start_periodic_auto_check_loop(window, cx);
+
+            // Silently check GitHub Releases for a newer version of GameVault on startup
+            if app.data.auto_check_app_updates {
+                app.schedule_startup_app_update_check(window, cx);
             }
-            true
-        });
 
-        // Start optional background folder watcher & periodic auto-check scheduler
-        app.restart_folder_watcher(window, cx);
-        app.start_periodic_auto_check_loop(window, cx);
-
-        // Silently check GitHub Releases for a newer version of GameVault on startup
-        if app.data.auto_check_app_updates {
-            app.schedule_startup_app_update_check(window, cx);
+            // Automatically enrich any games missing logo / folder size / install date / Steam artwork right on startup!
+            if app.has_games_needing_enrichment() {
+                app.start_background_enrichment(false, window, cx);
+            }
         }
 
-        // Automatically enrich any games missing logo / folder size / install date / Steam artwork right on startup!
-        if app.has_games_needing_enrichment() {
-            app.start_background_enrichment(false, window, cx);
-        }
+        #[cfg(debug_assertions)]
+        crate::shot_tour::maybe_start_shot_tour(&mut app, window, cx);
 
         app
     }
@@ -1039,6 +1277,114 @@ impl GameVaultApp {
         cx.notify();
     }
 
+    pub fn count_store_newer(&self) -> usize {
+        self.data
+            .games
+            .iter()
+            .filter(|g| {
+                let web_ts = g.remote.as_ref().and_then(|r| r.effective_web_date());
+                let off_ts = g.official_update.as_ref().map(|o| o.updated_at);
+                match (off_ts, web_ts) {
+                    (Some(off), Some(web)) => off > web + chrono::Duration::hours(12),
+                    _ => false,
+                }
+            })
+            .count()
+    }
+
+    pub fn show_toast(
+        &mut self,
+        tone: ToastTone,
+        msg: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.toast_message = Some((tone, msg.into(), seq));
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(4))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast_message.as_ref().map(|t| t.2) == Some(seq) {
+                    app.toast_message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_toast(&mut self, cx: &mut Context<Self>) {
+        if self.toast_message.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn render_bottom_toast(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let (tone, msg, _) = self.toast_message.as_ref()?;
+        let (accent, icon) = match tone {
+            ToastTone::Success => (cx.theme().success, gpui_kit::component::IconName::CircleCheck),
+            ToastTone::Warning => (cx.theme().warning, gpui_kit::component::IconName::TriangleAlert),
+            ToastTone::Error => (cx.theme().danger, gpui_kit::component::IconName::CircleX),
+            ToastTone::Info => (cx.theme().info, gpui_kit::component::IconName::Info),
+        };
+        use gpui_kit::component::Sizable as _;
+        Some(
+            div()
+                .id("gv-bottom-toast")
+                .occlude()
+                .absolute()
+                .bottom(gpui_kit::px(18.))
+                .right(gpui_kit::px(18.))
+                .max_w(gpui_kit::px(420.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .px_3p5()
+                .py_2p5()
+                .rounded_xl()
+                .bg(cx.theme().popover)
+                .border_1()
+                .border_color(accent.opacity(0.55))
+                .shadow_lg()
+                .child(
+                    gpui_kit::component::Icon::new(icon)
+                        .small()
+                        .text_color(accent),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().foreground)
+                        .child(msg.clone()),
+                )
+                .child(
+                    div()
+                        .id("gv-toast-close")
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_toast(cx);
+                        }))
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::component::IconName::Close)
+                                .xsmall()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub fn toggle_drive_collapsed(&mut self, drive: &str, cx: &mut Context<Self>) {
         if !self.collapsed_drives.remove(drive) {
             self.collapsed_drives.insert(drive.to_string());
@@ -1067,10 +1413,20 @@ impl GameVaultApp {
                     return false;
                 }
                 if self.active_tab == ActiveTab::Updates {
-                    matches!(
-                        g.status,
-                        UpdateStatus::UpdateAvailable | UpdateStatus::NeedsReview
-                    )
+                    match self.updates_sub_tab {
+                        UpdatesSubTab::UpdateAvailable => {
+                            matches!(g.status, UpdateStatus::UpdateAvailable)
+                        }
+                        UpdatesSubTab::NeedsReview => matches!(g.status, UpdateStatus::NeedsReview),
+                        UpdatesSubTab::StoreNewer => {
+                            let web_ts = g.remote.as_ref().and_then(|r| r.effective_web_date());
+                            let off_ts = g.official_update.as_ref().map(|o| o.updated_at);
+                            match (off_ts, web_ts) {
+                                (Some(off), Some(web)) => off > web + chrono::Duration::hours(12),
+                                _ => false,
+                            }
+                        }
+                    }
                 } else {
                     match self.status_filter {
                         StatusFilter::All => true,
@@ -1130,6 +1486,7 @@ impl GameVaultApp {
         if self.inspector_tab == InspectorTab::PatchNotes {
             self.fetch_patch_notes_for_selected(false, window, cx);
             self.fetch_pcgw_for_selected(false, window, cx);
+            self.fetch_viethoa_for_selected(false, window, cx);
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -2377,15 +2734,6 @@ impl Render for GameVaultApp {
                                     })
                                     .shadow_md()
                                     .overflow_hidden()
-                                    .when(
-                                        matches!(
-                                            self.active_tab,
-                                            ActiveTab::Folders
-                                                | ActiveTab::Sites
-                                                | ActiveTab::Settings
-                                        ),
-                                        |sheet| sheet.child(self.render_topbar(window, cx)),
-                                    )
                                     .when_some(
                                         self.render_progress_strip(window, cx),
                                         |el, bar| el.child(bar),
@@ -2432,5 +2780,6 @@ impl Render for GameVaultApp {
             .when_some(self.render_uninstall_modal(window, cx), |el, modal| {
                 el.child(modal)
             })
+            .when_some(self.render_bottom_toast(cx), |el, toast| el.child(toast))
     }
 }

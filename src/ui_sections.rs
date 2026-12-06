@@ -4,17 +4,16 @@ use crate::models::{
     format_bytes, format_playtime,
 };
 use crate::themes;
-use crate::ui::{ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, StatusFilter};
+use crate::ui::{ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, StatusFilter, UpdatesSubTab};
 use crate::ui_inspector_tabs::{DragTableColumn, DragTableColumnGhost};
 use chrono::Local;
-use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     animation::ease_out_cubic,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::Input,
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     scroll::ScrollableElement as _,
     spinner::Spinner,
@@ -39,8 +38,6 @@ impl GameVaultApp {
         let vw: f32 = window.viewport_size().width.into();
         let compact_sidebar = self.is_sidebar_compact(window);
         let narrow = vw < 920.0;
-        let total_games = self.data.games.len();
-        let total_size = self.total_library_size();
         let in_library = matches!(self.active_tab, ActiveTab::Library | ActiveTab::Updates);
         let is_maximized = window.is_maximized();
         let watch_active = self.data.auto_watch_folders && self.folder_watcher.is_some();
@@ -170,42 +167,47 @@ impl GameVaultApp {
                                 ),
                             ))
                             .text_color(cx.theme().primary_foreground)
-                            .child(Icon::new(IconName::LayoutDashboard).xsmall()),
+                            .text_xs()
+                            .font_bold()
+                            .child("G"),
                     )
-                    .child(div().text_xs().font_bold().child("GameVault"))
-                    .when(total_games > 0 && !narrow, |el| {
-                        let summary = if total_size > 0 {
-                            format!("{total_games} game • {}", format_bytes(total_size))
-                        } else {
-                            format!("{total_games} game")
-                        };
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .child("GameVault"),
+                    )
+                    .when(watch_active && !narrow, |el| {
                         el.child(
                             div()
+                                .id("tb-watch-pill")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .h(px(18.))
+                                .px_1p5()
+                                .rounded_full()
+                                .bg(cx.theme().success.opacity(0.12))
                                 .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(summary),
+                                .font_medium()
+                                .text_color(cx.theme().success)
+                                .cursor_pointer()
+                                .tooltip({
+                                    let t = watch_tooltip.clone();
+                                    move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(t.clone())
+                                            .build(window, cx)
+                                    }
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_tab = ActiveTab::Settings;
+                                    cx.notify();
+                                }))
+                                .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
+                                .child("Watch"),
                         )
                     })
-                    .child(
-                        Button::new("tb-watch-dot")
-                            .ghost()
-                            .xsmall()
-                            .tooltip(watch_tooltip)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_tab = ActiveTab::Settings;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .bg(if watch_active {
-                                        cx.theme().success
-                                    } else {
-                                        cx.theme().muted_foreground.opacity(0.45)
-                                    }),
-                            ),
-                    )
                     .when_some(app_update_pill, |el, (label, is_busy)| {
                         el.child(
                             div()
@@ -244,16 +246,72 @@ impl GameVaultApp {
                     }),
             )
             .child(
-                // Dedicated empty drag handle in the center (native Windows Aero Snap & double-click max)
+                // Left drag handle (native Windows Aero Snap & double-click max)
                 div()
                     .id("tb-drag-spacer")
                     .flex_1()
                     .h_full()
-                    .min_w(px(24.))
+                    .min_w(px(16.))
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(
-                // Right interactive actions cluster — unified 28px rounded-lg Arc Bento pills
+                // Centered Raycast-style Command Palette trigger (Ctrl+K)
+                div()
+                    .id("tb-cmd-pill")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .h(px(28.))
+                    .when(!narrow, |el| el.w(px(260.)))
+                    .px_2p5()
+                    .rounded_lg()
+                    .bg(cx.theme().background.opacity(0.65))
+                    .border_1()
+                    .border_color(themes::card_hairline_border(self.data.dark_mode))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_command_palette(window, cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .when(!narrow, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Tìm game, lệnh, cài đặt..."),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(cx.theme().secondary.opacity(0.85))
+                                .text_xs()
+                                .font_medium()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Ctrl+K"),
+                        )
+                    }),
+            )
+            .child(
+                // Right drag handle
+                div()
+                    .id("tb-drag-spacer-right")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(16.))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                // Right interactive actions cluster
                 div()
                     .flex()
                     .flex_row()
@@ -261,64 +319,17 @@ impl GameVaultApp {
                     .gap_1p5()
                     .pr_2()
                     .flex_shrink_0()
-                    // 1. Compact Spotlight Search trigger (28px, rounded-lg)
-                    .child(
-                        div()
-                            .id("tb-cmd-pill")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .h(px(28.))
-                            .px_2p5()
-                            .rounded_lg()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(cx.theme().list_hover))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command_palette(window, cx);
-                            }))
-                            .child(
-                                Icon::new(IconName::Search)
-                                    .xsmall()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .when(!narrow, |el| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Tìm nhanh..."),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(cx.theme().secondary.opacity(0.85))
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Ctrl+K"),
-                            ),
-                    )
-                    // 2. Unified Sync Action Pill Tray: [Quét | Check mới] (28px, rounded-lg)
+                    // 1. Sync actions: [Quét (outline)] [Check mới (tonal accent)]
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .h(px(28.))
-                            .p_0p5()
-                            .gap_0p5()
-                            .rounded_lg()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
+                            .gap_1p5()
                             .child(
                                 Button::new("tb-scan-all")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .loading(self.is_scanning)
@@ -330,12 +341,6 @@ impl GameVaultApp {
                             )
                             .child(
                                 div()
-                                    .w(px(1.))
-                                    .h(px(14.))
-                                    .bg(cx.theme().border.opacity(0.5)),
-                            )
-                            .child(
-                                div()
                                     .id("tb-check-all")
                                     .flex()
                                     .flex_row()
@@ -344,15 +349,12 @@ impl GameVaultApp {
                                     .h(px(24.))
                                     .px_2p5()
                                     .rounded_md()
-                                    .bg(cx.theme().primary.opacity(0.16))
+                                    .bg(cx.theme().primary.opacity(0.14))
                                     .text_xs()
                                     .font_semibold()
                                     .text_color(cx.theme().primary)
                                     .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(cx.theme().primary)
-                                            .text_color(cx.theme().primary_foreground)
-                                    })
+                                    .hover(|s| s.bg(cx.theme().primary.opacity(0.24)))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.check_all_games(window, cx);
                                     }))
@@ -477,12 +479,35 @@ impl GameVaultApp {
             .into_any_element()
     }
 
+    /// Central sidebar navigation handler (shared by the expanded sidebar and the compact rail).
+    fn sidebar_navigate(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            ActiveTab::History => {
+                self.open_feed_tab(self.feed_sub_tab, window, cx);
+            }
+            ActiveTab::Updates => {
+                self.active_tab = ActiveTab::Updates;
+                self.favorites_only = false;
+                self.updates_sub_tab = UpdatesSubTab::UpdateAvailable;
+                self.data.sort_by = SortBy::WebUpdatedAt;
+                self.data.sort_dir = SortDirection::Desc;
+                cx.notify();
+            }
+            _ => {
+                self.active_tab = tab;
+                if tab == ActiveTab::Library {
+                    self.favorites_only = false;
+                }
+                cx.notify();
+            }
+        }
+    }
+
     pub fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let compact = self.is_sidebar_compact(window);
         let total_games = self.data.games.len();
         let total_size = self.total_library_size();
         let updates_count = self.count_updates();
-        let review_count = self.count_needs_review();
         let feed_badge_count = self
             .release_feed
             .as_ref()
@@ -496,53 +521,85 @@ impl GameVaultApp {
             .as_ref()
             .map(|r| r.junk_items.len() + r.duplicates.len())
             .unwrap_or(0);
+        let viethoa_count = self
+            .viethoa_library_scan
+            .as_ref()
+            .map(|r| r.matched_games.len())
+            .filter(|n| *n > 0);
         let drives = self.available_drives();
+        let fav_active = self.active_tab == ActiveTab::Library && self.favorites_only;
+        let is_tab_active = |tab: ActiveTab| {
+            self.active_tab == tab && !(tab == ActiveTab::Library && self.favorites_only)
+        };
 
         if compact {
+            // Compact rail — SAME order as the expanded sidebar (Tổng quan is #1).
             let rail_item = |id: &'static str,
                              tooltip_text: String,
-                             icon: Icon,
-                             tab: ActiveTab,
+                             icon: IconName,
+                             active: bool,
+                             icon_color: Option<Hsla>,
                              dot_warning: bool,
                              cx: &mut Context<Self>| {
-                let active =
-                    self.active_tab == tab && !(tab == ActiveTab::Library && self.favorites_only);
+                let primary = cx.theme().primary;
+                let fg = cx.theme().foreground;
+                let muted = cx.theme().muted_foreground;
+                let hover_bg = cx.theme().list_hover;
                 div()
+                    .id(id)
                     .relative()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        Button::new(id)
-                            .small()
-                            .when(active, |b| b.primary())
-                            .when(!active, |b| b.ghost())
-                            .icon(icon)
-                            .tooltip(tooltip_text)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if tab == ActiveTab::History {
-                                    this.open_feed_tab(this.feed_sub_tab, window, cx);
-                                } else {
-                                    this.active_tab = tab;
-                                    if tab == ActiveTab::Library {
-                                        this.favorites_only = false;
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                    .size(px(36.))
+                    .flex_shrink_0()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .when(active, |el| el.bg(primary.opacity(0.14)))
+                    .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                            .build(window, cx)
+                    })
+                    .when(active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(-6.))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(primary)),
+                        )
+                    })
+                    .child(Icon::new(icon).small().text_color(if active {
+                        primary
+                    } else {
+                        icon_color.unwrap_or(muted)
+                    }))
                     .when(dot_warning, |el| {
                         el.child(
                             div()
                                 .absolute()
-                                .top_0p5()
-                                .right_1()
-                                .child(render_pulsing_dot("rail-upd-dot", cx.theme().warning)),
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(cx.theme().warning),
                         )
                     })
+                    .when(!active, |el| el.text_color(fg))
             };
 
-            let fav_active = self.active_tab == ActiveTab::Library && self.favorites_only;
+            let rail_sep = |cx: &mut Context<Self>| {
+                div()
+                    .w(px(24.))
+                    .h(px(1.))
+                    .my_1()
+                    .bg(cx.theme().border.opacity(0.6))
+            };
+
             return div()
                 .flex()
                 .flex_col()
@@ -553,193 +610,244 @@ impl GameVaultApp {
                 .bg(cx.theme().sidebar)
                 .py_3()
                 .px_1p5()
-                .gap_2()
-                .child(rail_item(
-                    "rail-dashboard",
-                    "Tổng quan & Thống kê".to_string(),
-                    Icon::new(IconName::ChartPie),
-                    ActiveTab::Dashboard,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-library",
-                    format!("Thư viện Game ({total_games})"),
-                    Icon::new(IconName::LayoutDashboard),
-                    ActiveTab::Library,
-                    false,
-                    cx,
-                ))
+                .gap_1()
                 .child(
-                    Button::new("rail-favorites")
-                        .small()
-                        .when(fav_active, |b| b.primary())
-                        .when(!fav_active, |b| b.ghost())
-                        .icon(
-                            Icon::new(if fav_active || favorites_count > 0 {
-                                IconName::StarFill
-                            } else {
-                                IconName::Star
-                            })
-                            .when(!fav_active && favorites_count > 0, |ic| {
-                                ic.text_color(cx.theme().warning)
-                            }),
-                        )
-                        .tooltip(format!("Yêu thích ({favorites_count})"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_favorites_only(cx);
-                        })),
-                )
-                .child(rail_item(
-                    "rail-updates",
-                    if updates_count > 0 {
-                        format!("Có bản mới ({updates_count})")
-                    } else {
-                        "Có bản mới".to_string()
-                    },
-                    Icon::new(IconName::ArrowDown),
-                    ActiveTab::Updates,
-                    updates_count > 0,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-history",
-                    if feed_badge_count > 0 {
-                        format!("Bảng tin web ({feed_badge_count})")
-                    } else {
-                        "Bảng tin web & Lịch sử".to_string()
-                    },
-                    Icon::new(LucideIcon::Rss),
-                    ActiveTab::History,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-viethoa",
-                    "Tìm Việt hóa Game".to_string(),
-                    Icon::new(IconName::BookOpen),
-                    ActiveTab::VietHoa,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-cleaner",
-                    if junk_count > 0 {
-                        format!("Dọn rác & Trùng lặp ({junk_count})")
-                    } else {
-                        "Dọn rác & Trùng lặp".to_string()
-                    },
-                    Icon::new(LucideIcon::BroomSparkles),
-                    ActiveTab::Cleaner,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-folders",
-                    format!("Thư mục quét ({folders_count})"),
-                    Icon::new(IconName::HardDrive),
-                    ActiveTab::Folders,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-sites",
-                    format!("Trang web nguồn ({sites_count})"),
-                    Icon::new(IconName::Globe),
-                    ActiveTab::Sites,
-                    false,
-                    cx,
-                ))
-                .child(rail_item(
-                    "rail-settings",
-                    "Cài đặt & Giao diện".to_string(),
-                    Icon::new(IconName::Settings),
-                    ActiveTab::Settings,
-                    false,
-                    cx,
-                ))
-                .when(!drives.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                Button::new("rail-drive-all")
-                                    .xsmall()
-                                    .when(self.drive_filter.is_none(), |b| b.primary())
-                                    .when(self.drive_filter.is_some(), |b| b.ghost())
-                                    .label("All")
-                                    .tooltip("Tất cả ổ đĩa")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.drive_filter = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .children(drives.into_iter().map(|drive| {
-                                let active =
-                                    self.drive_filter.as_deref() == Some(drive.as_str());
-                                let d_clone = drive.clone();
-                                Button::new(SharedString::from(format!("rail-drive-{drive}")))
-                                    .xsmall()
-                                    .when(active, |b| b.primary())
-                                    .when(!active, |b| b.ghost())
-                                    .label(drive.clone())
-                                    .tooltip(format!("Lọc ổ đĩa {drive}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.drive_filter = Some(d_clone.clone());
-                                        this.active_tab = ActiveTab::Library;
-                                        cx.notify();
-                                    }))
-                            })),
+                    rail_item(
+                        "rail-dashboard",
+                        "Tổng quan".to_string(),
+                        IconName::ChartPie,
+                        is_tab_active(ActiveTab::Dashboard),
+                        None,
+                        false,
+                        cx,
                     )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Dashboard, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-library",
+                        format!("Tất cả game ({total_games})"),
+                        IconName::LayoutDashboard,
+                        is_tab_active(ActiveTab::Library),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Library, window, cx);
+                    })),
+                )
+                .when(updates_count > 0, |el| {
+                    el.child(
+                        rail_item(
+                            "rail-updates",
+                            format!("Có bản mới ({updates_count})"),
+                            IconName::ArrowDown,
+                            is_tab_active(ActiveTab::Updates),
+                            None,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Updates, window, cx);
+                        })),
+                    )
+                })
+                .child(
+                    rail_item(
+                        "rail-viethoa",
+                        "Việt hóa".to_string(),
+                        IconName::BookOpen,
+                        is_tab_active(ActiveTab::VietHoa),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-favorites",
+                        if favorites_count > 0 {
+                            format!("Yêu thích ({favorites_count})")
+                        } else {
+                            "Yêu thích".to_string()
+                        },
+                        if fav_active || favorites_count > 0 {
+                            IconName::StarFill
+                        } else {
+                            IconName::Star
+                        },
+                        fav_active,
+                        (favorites_count > 0).then(|| cx.theme().warning),
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_favorites_only(cx);
+                    })),
+                )
+                .child(rail_sep(cx))
+                .child(
+                    rail_item(
+                        "rail-history",
+                        if feed_badge_count > 0 {
+                            format!("Bảng tin web ({feed_badge_count})")
+                        } else {
+                            "Bảng tin web".to_string()
+                        },
+                        IconName::Globe,
+                        is_tab_active(ActiveTab::History),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::History, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-cleaner",
+                        if junk_count > 0 {
+                            format!("Dọn rác ({junk_count})")
+                        } else {
+                            "Dọn rác".to_string()
+                        },
+                        IconName::HardDrive,
+                        is_tab_active(ActiveTab::Cleaner),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Cleaner, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-folders",
+                        format!("Thư mục quét ({folders_count})"),
+                        IconName::FolderOpen,
+                        is_tab_active(ActiveTab::Folders),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Folders, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-sites",
+                        format!("Trang nguồn ({sites_count})"),
+                        IconName::ExternalLink,
+                        is_tab_active(ActiveTab::Sites),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Sites, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
+                        "rail-settings",
+                        "Cài đặt".to_string(),
+                        IconName::Settings,
+                        is_tab_active(ActiveTab::Settings),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::Settings, window, cx);
+                    })),
+                )
+                .when(drives.len() > 1, |el| {
+                    el.child(rail_sep(cx))
+                        .child(
+                            Button::new("rail-drive-all")
+                                .xsmall()
+                                .when(self.drive_filter.is_none(), |b| b.primary())
+                                .when(self.drive_filter.is_some(), |b| b.ghost())
+                                .label("All")
+                                .tooltip("Tất cả ổ đĩa")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.drive_filter = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(drives.into_iter().map(|drive| {
+                            let active = self.drive_filter.as_deref() == Some(drive.as_str());
+                            let d_clone = drive.clone();
+                            Button::new(SharedString::from(format!("rail-drive-{drive}")))
+                                .xsmall()
+                                .when(active, |b| b.primary())
+                                .when(!active, |b| b.ghost())
+                                .label(drive.clone())
+                                .tooltip(format!("Lọc ổ đĩa {drive}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.drive_filter = Some(d_clone.clone());
+                                    this.active_tab = ActiveTab::Library;
+                                    cx.notify();
+                                }))
+                        }))
                 })
                 .child(div().flex_1())
                 .into_any_element();
         }
 
-        let nav_item = |id: &'static str,
-                        label: &'static str,
-                        icon: Icon,
-                        tab: ActiveTab,
-                        badge: Option<(String, bool)>,
-                        cx: &mut Context<Self>| {
-            let active = self.active_tab == tab
-                && !(tab == ActiveTab::Library && self.favorites_only);
+        // ── Expanded sidebar (Linear-style) ─────────────────────────────────────────────
+        // Returns a stateful row; caller attaches `.on_click`.
+        let nav_row = |id: &'static str,
+                       label: &'static str,
+                       icon: IconName,
+                       active: bool,
+                       icon_color: Option<Hsla>,
+                       badge: Option<String>,
+                       highlight: bool,
+                       cx: &mut Context<Self>| {
+            let primary = cx.theme().primary;
+            let fg = cx.theme().foreground;
+            let muted = cx.theme().muted_foreground;
+            let hover_bg = cx.theme().list_hover;
+            let warning = cx.theme().warning;
             div()
                 .id(id)
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap_2()
+                .h(px(30.))
                 .px_2p5()
-                .py_2()
-                .rounded_lg()
+                .rounded_md()
                 .cursor_pointer()
-                .when(active, |el| {
-                    el.bg(cx.theme().sidebar_accent)
-                        .text_color(cx.theme().sidebar_accent_foreground)
-                        .shadow_xs()
-                })
+                .when(active, |el| el.bg(primary.opacity(0.14)).text_color(fg))
                 .when(!active, |el| {
-                    el.text_color(cx.theme().muted_foreground)
-                        .hover(|s| s.bg(cx.theme().list_hover).text_color(cx.theme().foreground))
+                    el.text_color(muted)
+                        .hover(move |s| s.bg(hover_bg).text_color(fg))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if tab == ActiveTab::History {
-                        this.open_feed_tab(this.feed_sub_tab, window, cx);
-                    } else {
-                        this.active_tab = tab;
-                        if tab == ActiveTab::Library {
-                            this.favorites_only = false;
-                        }
-                        cx.notify();
-                    }
-                }))
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(-4.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(primary)),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -747,33 +855,82 @@ impl GameVaultApp {
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .child(icon.small())
-                        .child(div().text_sm().truncate().child(label)),
+                        .child(Icon::new(icon).small().text_color(if active {
+                            primary
+                        } else {
+                            icon_color.unwrap_or(muted)
+                        }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .when(active, |d| d.font_semibold())
+                                .child(label),
+                        ),
                 )
-                .when_some(badge, |el, (txt, highlight)| {
+                .when_some(badge, |el, txt| {
                     el.child(if highlight {
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap_1p5()
+                            .gap_1()
                             .flex_shrink_0()
-                            .child(render_pulsing_dot("sidebar-upd-dot", cx.theme().warning))
-                            .child(Tag::warning().small().child(txt))
+                            .h(px(18.))
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(warning.opacity(0.16))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(warning)
+                            .child(div().size(px(5.)).rounded_full().bg(warning))
+                            .child(txt)
                             .into_any_element()
                     } else {
-                        Tag::secondary().small().child(txt).into_any_element()
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(if active { primary } else { muted.opacity(0.8) })
+                            .child(txt)
+                            .into_any_element()
                     })
                 })
         };
 
+        let group_label = |label: &'static str, cx: &mut Context<Self>| {
+            div()
+                .px_2p5()
+                .pt_2()
+                .pb_1()
+                .text_xs()
+                .font_semibold()
+
+                .text_color(cx.theme().muted_foreground.opacity(0.7))
+                .child(label)
+        };
+
+        let all_drives_count = drives.len();
+        let active_idx = if all_drives_count > 0 {
+            self.sidebar_drive_idx % all_drives_count
+        } else {
+            0
+        };
         let active_drive_stat = if drives.is_empty() {
             None
         } else {
-            let idx = self.sidebar_drive_idx % drives.len();
-            let d = &drives[idx];
+            let d = &drives[active_idx];
             self.drive_stats.get(d).map(|info| (d.clone(), *info))
         };
+        let drive_pcts: Vec<f32> = drives
+            .iter()
+            .map(|d| self.drive_stats.get(d).map(|i| i.used_percent()).unwrap_or(0.0))
+            .collect();
+        let active_drive_games = active_drive_stat
+            .as_ref()
+            .map(|(d, _)| self.data.games.iter().filter(|g| g.drive == *d).count())
+            .unwrap_or(0);
+
         let mut recent_pinned: Vec<GameEntry> = self
             .data
             .games
@@ -783,21 +940,6 @@ impl GameVaultApp {
             .collect();
         recent_pinned.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
         recent_pinned.truncate(2);
-
-        let drive_shares: Vec<(String, u64)> = drives
-            .iter()
-            .map(|drv| {
-                let sz: u64 = self
-                    .data
-                    .games
-                    .iter()
-                    .filter(|g| g.drive == *drv)
-                    .filter_map(|g| g.size_bytes)
-                    .sum();
-                (drv.clone(), sz)
-            })
-            .collect();
-        let all_drives_count = drives.len();
 
         div()
             .flex()
@@ -809,139 +951,104 @@ impl GameVaultApp {
             .px_2p5()
             .pt_1()
             .pb_2p5()
-            .gap_2()
+            .gap_1()
             .child(
-                // Group 1: Thư viện
+                // Group 1: THƯ VIỆN (Tổng quan is #1)
                 div()
                     .flex()
                     .flex_col()
                     .gap_0p5()
+                    .child(group_label("THƯ VIỆN", cx))
                     .child(
-                        div()
-                            .px_2p5()
-                            .pt_1()
-                            .pb_0p5()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground.opacity(0.85))
-                            .child("Thư viện"),
+                        nav_row(
+                            "nav-dashboard",
+                            "Tổng quan",
+                            IconName::ChartPie,
+                            is_tab_active(ActiveTab::Dashboard),
+                            None,
+                            None,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Dashboard, window, cx);
+                        })),
                     )
-                    .child(nav_item(
-                        "nav-library",
-                        "Tất cả game",
-                        Icon::new(IconName::LayoutDashboard),
-                        ActiveTab::Library,
-                        Some((total_games.to_string(), false)),
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-updates",
-                        "Có bản mới",
-                        Icon::new(IconName::ArrowDown),
-                        ActiveTab::Updates,
-                        if updates_count + review_count > 0 {
-                            Some((
-                                if updates_count > 0 {
-                                    updates_count.to_string()
-                                } else {
-                                    format!("{review_count}?")
-                                },
-                                updates_count > 0,
-                            ))
-                        } else {
-                            None
-                        },
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-history",
-                        "Bảng tin web",
-                        Icon::new(LucideIcon::Rss),
-                        ActiveTab::History,
-                        if feed_badge_count > 0 {
-                            Some((feed_badge_count.to_string(), false))
-                        } else {
-                            None
-                        },
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-viethoa",
-                        "Việt hóa",
-                        Icon::new(IconName::BookOpen),
-                        ActiveTab::VietHoa,
-                        self.viethoa_library_scan
-                            .as_ref()
-                            .filter(|r| !r.matched_games.is_empty())
-                            .map(|r| (r.matched_games.len().to_string(), false)),
-                        cx,
-                    ))
-                    .child({
-                        let fav_active = self.active_tab == ActiveTab::Library && self.favorites_only;
-                        div()
-                            .id("nav-favorites")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px_2p5()
-                            .py_2()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .when(fav_active, |el| {
-                                el.bg(cx.theme().sidebar_accent)
-                                    .text_color(cx.theme().sidebar_accent_foreground)
-                                    .shadow_xs()
-                            })
-                            .when(!fav_active, |el| {
-                                el.text_color(cx.theme().muted_foreground).hover(|s| {
-                                    s.bg(cx.theme().list_hover)
-                                        .text_color(cx.theme().foreground)
-                                })
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_favorites_only(cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(if self.favorites_only || favorites_count > 0 {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        })
-                                        .small()
-                                        .text_color(if self.favorites_only || favorites_count > 0 {
-                                            cx.theme().warning
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        }),
-                                    )
-                                    .child(div().text_sm().child("Yêu thích")),
+                    .child(
+                        nav_row(
+                            "nav-library",
+                            "Tất cả game",
+                            IconName::LayoutDashboard,
+                            is_tab_active(ActiveTab::Library),
+                            None,
+                            Some(total_games.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Library, window, cx);
+                        })),
+                    )
+                    .when(updates_count > 0, |el| {
+                        el.child(
+                            nav_row(
+                                "nav-updates",
+                                "Có bản mới",
+                                IconName::ArrowDown,
+                                is_tab_active(ActiveTab::Updates),
+                                None,
+                                Some(updates_count.to_string()),
+                                true,
+                                cx,
                             )
-                            .child(Tag::secondary().small().child(favorites_count.to_string()))
-                    }),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sidebar_navigate(ActiveTab::Updates, window, cx);
+                            })),
+                        )
+                    })
+                    .child(
+                        nav_row(
+                            "nav-viethoa",
+                            "Việt hóa",
+                            IconName::BookOpen,
+                            is_tab_active(ActiveTab::VietHoa),
+                            None,
+                            viethoa_count.map(|n| n.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-favorites",
+                            "Yêu thích",
+                            if fav_active || favorites_count > 0 {
+                                IconName::StarFill
+                            } else {
+                                IconName::Star
+                            },
+                            fav_active,
+                            (favorites_count > 0).then(|| cx.theme().warning),
+                            (favorites_count > 0).then(|| favorites_count.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_favorites_only(cx);
+                        })),
+                    ),
             )
             .when(!recent_pinned.is_empty(), |el| {
-                // Arc Pinned "Chơi gần đây" (up to 2 games for 1-click resume!)
+                // Pinned "Chơi gần đây" (up to 2 games for 1-click resume)
                 el.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .pt_1()
-                        .child(
-                            div()
-                                .px_2p5()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(cx.theme().muted_foreground.opacity(0.85))
-                                .child("Chơi gần đây"),
-                        )
+                        .gap_0p5()
+                        .child(group_label("CHƠI GẦN ĐÂY", cx))
                         .children(recent_pinned.into_iter().enumerate().map(|(idx, g)| {
                             let nav_id = g.id.clone();
                             let play_id = g.id.clone();
@@ -950,42 +1057,40 @@ impl GameVaultApp {
                             div()
                                 .id(SharedString::from(format!("sb-pin-{idx}")))
                                 .group(grp.clone())
+                                .relative()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
-                                .gap_1p5()
+                                .gap_2()
                                 .px_2()
-                                .py_1p5()
-                                .rounded_lg()
+                                .h(px(30.))
+                                .rounded_md()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(cx.theme().list_hover))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.navigate_to_game_and_tab(nav_id.clone(), window, cx);
                                 }))
+                                .child(render_game_mini_banner(&g, 30.0, 18.0, cx))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
                                         .flex_1()
-                                        .child(render_game_mini_banner(&g, 30.0, 18.0, cx))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_medium()
-                                                .truncate()
-                                                .child(g.display_name().to_string()),
-                                        ),
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .truncate()
+                                        .child(g.display_name().to_string()),
                                 )
                                 .when(has_exe, |row| {
                                     row.child(
                                         div()
-                                            .flex_shrink_0()
-                                            .opacity(0.0)
-                                            .group_hover(grp, |s| s.opacity(1.0))
+                                            .absolute()
+                                            .right_1()
+                                            .top_0()
+                                            .bottom_0()
+                                            .flex()
+                                            .items_center()
+                                            .invisible()
+                                            .group_hover(grp, |s| s.visible())
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
                                             })
@@ -1013,112 +1118,102 @@ impl GameVaultApp {
                 )
             })
             .child(
-                // Group 2: Công cụ
+                // Group 2: CÔNG CỤ
                 div()
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .pt_1()
+                    .child(group_label("CÔNG CỤ", cx))
                     .child(
-                        div()
-                            .px_2p5()
-                            .pt_1()
-                            .pb_0p5()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground.opacity(0.85))
-                            .child("Công cụ"),
+                        nav_row(
+                            "nav-history",
+                            "Bảng tin web",
+                            IconName::Globe,
+                            is_tab_active(ActiveTab::History),
+                            None,
+                            (feed_badge_count > 0).then(|| feed_badge_count.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::History, window, cx);
+                        })),
                     )
-                    .child(nav_item(
-                        "nav-dashboard",
-                        "Tổng quan",
-                        Icon::new(IconName::ChartPie),
-                        ActiveTab::Dashboard,
-                        None,
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-cleaner",
-                        "Dọn rác",
-                        Icon::new(LucideIcon::BroomSparkles),
-                        ActiveTab::Cleaner,
-                        if junk_count > 0 {
-                            Some((junk_count.to_string(), false))
-                        } else {
-                            None
-                        },
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-folders",
-                        "Thư mục quét",
-                        Icon::new(IconName::HardDrive),
-                        ActiveTab::Folders,
-                        Some((folders_count.to_string(), false)),
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-sites",
-                        "Trang nguồn",
-                        Icon::new(IconName::Globe),
-                        ActiveTab::Sites,
-                        Some((sites_count.to_string(), false)),
-                        cx,
-                    ))
-                    .child(nav_item(
-                        "nav-settings",
-                        "Cài đặt",
-                        Icon::new(IconName::Settings),
-                        ActiveTab::Settings,
-                        None,
-                        cx,
-                    )),
+                    .child(
+                        nav_row(
+                            "nav-cleaner",
+                            "Dọn rác",
+                            IconName::HardDrive,
+                            is_tab_active(ActiveTab::Cleaner),
+                            None,
+                            (junk_count > 0).then(|| junk_count.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Cleaner, window, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-folders",
+                            "Thư mục quét",
+                            IconName::FolderOpen,
+                            is_tab_active(ActiveTab::Folders),
+                            None,
+                            Some(folders_count.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Folders, window, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-sites",
+                            "Trang nguồn",
+                            IconName::ExternalLink,
+                            is_tab_active(ActiveTab::Sites),
+                            None,
+                            Some(sites_count.to_string()),
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Sites, window, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-settings",
+                            "Cài đặt",
+                            IconName::Settings,
+                            is_tab_active(ActiveTab::Settings),
+                            None,
+                            None,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sidebar_navigate(ActiveTab::Settings, window, cx);
+                        })),
+                    ),
             )
             .when(all_drives_count > 1, |el| {
-                // Uniform 3-column Arc Bento drive pill grid (no loud orange brick, no naked floating letters!)
+                // Drive filter pills (3-column grid)
                 let mut drive_items: Vec<(Option<String>, String)> =
                     Vec::with_capacity(drives.len() + 1);
                 drive_items.push((None, "Tất cả".to_string()));
                 for drv in &drives {
                     drive_items.push((Some(drv.clone()), drv.clone()));
                 }
-                let has_drive_filter = self.drive_filter.is_some();
-
                 el.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1p5()
-                        .pt_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .px_2p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(cx.theme().muted_foreground.opacity(0.85))
-                                        .child("Ổ đĩa"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(if has_drive_filter {
-                                            cx.theme().primary
-                                        } else {
-                                            cx.theme().muted_foreground.opacity(0.65)
-                                        })
-                                        .child(
-                                            self.drive_filter
-                                                .clone()
-                                                .unwrap_or_else(|| format!("{all_drives_count} ổ")),
-                                        ),
-                                ),
-                        )
+                        .gap_1()
+                        .child(group_label("LỌC THEO Ổ", cx))
                         .child(
                             div()
                                 .flex()
@@ -1141,19 +1236,17 @@ impl GameVaultApp {
                                                         "sb-drv-{r_idx}-{c_idx}"
                                                     )))
                                                     .flex()
-                                                    .flex_row()
                                                     .items_center()
                                                     .justify_center()
-                                                    .gap_1()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .py_1()
-                                                    .rounded_lg()
+                                                    .h(px(24.))
+                                                    .rounded_md()
                                                     .cursor_pointer()
                                                     .text_xs()
                                                     .font_semibold()
                                                     .bg(if active {
-                                                        cx.theme().primary.opacity(0.18)
+                                                        cx.theme().primary.opacity(0.14)
                                                     } else {
                                                         cx.theme().group_box.opacity(0.8)
                                                     })
@@ -1164,14 +1257,9 @@ impl GameVaultApp {
                                                     })
                                                     .hover(|s| {
                                                         s.bg(if active {
-                                                            cx.theme().primary.opacity(0.24)
+                                                            cx.theme().primary.opacity(0.22)
                                                         } else {
                                                             cx.theme().list_hover
-                                                        })
-                                                        .text_color(if active {
-                                                            cx.theme().primary
-                                                        } else {
-                                                            cx.theme().foreground
                                                         })
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1181,15 +1269,6 @@ impl GameVaultApp {
                                                         }
                                                         cx.notify();
                                                     }))
-                                                    .when(active, |pill| {
-                                                        pill.child(
-                                                            div()
-                                                                .size(px(5.))
-                                                                .rounded_full()
-                                                                .flex_shrink_0()
-                                                                .bg(cx.theme().primary),
-                                                        )
-                                                    })
                                                     .child(div().truncate().child(label.clone()))
                                             },
                                         ))
@@ -1201,13 +1280,6 @@ impl GameVaultApp {
             .child(div().flex_1())
             .when(total_games > 0 || self.data.last_scan_ms.is_some(), |el| {
                 let has_drive_stat = active_drive_stat.is_some();
-                let seg_colors = [
-                    cx.theme().primary,
-                    cx.theme().info,
-                    cx.theme().success,
-                    cx.theme().warning,
-                ];
-                let total_measured: u64 = drive_shares.iter().map(|(_, s)| *s).sum::<u64>().max(1);
                 el.child(
                     div()
                         .id("sidebar-drive-bento")
@@ -1218,7 +1290,8 @@ impl GameVaultApp {
                         .py_2p5()
                         .rounded_xl()
                         .bg(cx.theme().group_box)
-                        .shadow_xs()
+                        .border_1()
+                        .border_color(themes::card_hairline_border(self.data.dark_mode))
                         .when(all_drives_count > 1, |c| {
                             c.cursor_pointer()
                                 .hover(|s| s.bg(cx.theme().list_hover))
@@ -1228,9 +1301,23 @@ impl GameVaultApp {
                         })
                         .when_some(active_drive_stat, |box_el, (drv, info)| {
                             let pct = info.used_percent();
-                            let bar_col = disk_usage_color(pct, cx);
+                            let pct_col = if pct >= 90.0 {
+                                cx.theme().danger
+                            } else if pct >= 80.0 {
+                                cx.theme().warning
+                            } else {
+                                cx.theme().muted_foreground
+                            };
+                            let bar_col = if pct >= 90.0 {
+                                cx.theme().danger
+                            } else if pct >= 80.0 {
+                                cx.theme().warning
+                            } else {
+                                cx.theme().primary
+                            };
                             box_el
                                 .child(
+                                    // `Ổ B: • 3.73 TB`               `94% đầy`
                                     div()
                                         .flex()
                                         .flex_row()
@@ -1244,28 +1331,33 @@ impl GameVaultApp {
                                                 .flex_row()
                                                 .items_center()
                                                 .gap_1()
+                                                .min_w_0()
+                                                .child(
+                                                    Icon::new(IconName::HardDrive)
+                                                        .xsmall()
+                                                        .text_color(cx.theme().muted_foreground),
+                                                )
                                                 .child(
                                                     div()
                                                         .font_semibold()
                                                         .child(format!("Ổ {drv}")),
                                                 )
-                                                .when(all_drives_count > 1, |h| {
-                                                    h.child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(cx.theme().muted_foreground)
-                                                            .child(format!(
-                                                                "({}/{})",
-                                                                (self.sidebar_drive_idx % all_drives_count) + 1,
-                                                                all_drives_count
-                                                            )),
-                                                    )
-                                                }),
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!(
+                                                            "• {}",
+                                                            format_bytes(info.total_bytes)
+                                                        )),
+                                                ),
                                         )
                                         .child(
                                             div()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format_bytes(total_size)),
+                                                .flex_shrink_0()
+                                                .font_semibold()
+                                                .text_color(pct_col)
+                                                .child(format!("{}% đầy", pct.round() as u32)),
                                         ),
                                 )
                                 .child(
@@ -1283,30 +1375,104 @@ impl GameVaultApp {
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(format!("Trống {}", format_bytes(info.free_bytes)))
-                                        .child(format!("{}%", pct.round() as u32)),
+                                        .when(active_drive_games > 0, |r| {
+                                            r.child(format!("{active_drive_games} game"))
+                                        }),
                                 )
                         })
-                        .when(all_drives_count > 1 && total_size > 0, |box_el| {
-                            // Subtle multi-drive distribution bar at the bottom of the card
+                        .when(all_drives_count > 1, |box_el| {
+                            // Pagination dots `‹ ● ━ ● ● ›  2/5` — click to switch drive
+                            let danger = cx.theme().danger;
+                            let primary = cx.theme().primary;
+                            let muted = cx.theme().muted_foreground;
+                            let n = all_drives_count;
                             box_el.child(
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .bg(cx.theme().secondary)
-                                    .gap_0p5()
-                                    .children(drive_shares.iter().enumerate().filter(|(_, (_, s))| *s > 0).map(
-                                        |(i, (_, sz))| {
-                                            let frac = (*sz as f32 / total_measured as f32).clamp(0.04, 1.0);
-                                            div()
-                                                .h_full()
-                                                .w(relative(frac))
-                                                .bg(seg_colors[i % seg_colors.len()])
-                                        },
-                                    )),
+                                    .items_center()
+                                    .justify_between()
+                                    .pt_0p5()
+                                    .child(
+                                        div()
+                                            .id("sb-drv-prev")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(18.))
+                                            .rounded_md()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(cx.theme().secondary))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.sidebar_drive_idx =
+                                                    (this.sidebar_drive_idx % n + n - 1) % n;
+                                                cx.notify();
+                                            }))
+                                            .child("‹"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .children(drive_pcts.iter().enumerate().map(
+                                                |(i, p)| {
+                                                    let is_cur = i == active_idx;
+                                                    let col = if *p >= 90.0 {
+                                                        danger
+                                                    } else if is_cur {
+                                                        primary
+                                                    } else {
+                                                        muted.opacity(0.4)
+                                                    };
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "sb-drv-dot-{i}"
+                                                        )))
+                                                        .h(px(5.))
+                                                        .w(px(if is_cur { 12. } else { 5. }))
+                                                        .rounded_full()
+                                                        .bg(col)
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.sidebar_drive_idx = i;
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .pl_1()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(format!("{}/{}", active_idx + 1, n)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sb-drv-next")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(18.))
+                                            .rounded_md()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(cx.theme().secondary))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.cycle_sidebar_drive(cx);
+                                            }))
+                                            .child("›"),
+                                    ),
                             )
                         })
                         .when(!has_drive_stat && total_size > 0, |box_el| {
@@ -1320,7 +1486,7 @@ impl GameVaultApp {
                                     .child(
                                         div()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Dung lượng"),
+                                            .child("Dung lượng thư viện"),
                                     )
                                     .child(div().font_semibold().child(format_bytes(total_size))),
                             )
@@ -1330,13 +1496,17 @@ impl GameVaultApp {
             .into_any_element()
     }
 
+    #[allow(dead_code)]
     pub fn render_topbar(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (title, subtitle) = match self.active_tab {
             ActiveTab::Dashboard => ("Tổng quan & Thống kê", "Thống kê thư viện, dung lượng ổ đĩa và thời gian chơi"),
             ActiveTab::Library => ("Thư viện Game", ""),
             ActiveTab::Updates => ("Có bản mới", ""),
             ActiveTab::History => ("Lịch sử cập nhật", "Dòng thời gian các bản cập nhật đã phát hiện và đồng bộ"),
-            ActiveTab::VietHoa => ("Tìm Việt hóa Game", "Tra cứu bản dịch tiếng Việt từ 5 kho Việt hóa PC"),
+            ActiveTab::VietHoa => (
+                "Việt hóa & Tech Lab",
+                "Tra cứu 5 kho VN, quét công nghệ Engine, Auto-Translator Unity & Tự dịch bằng AI/Sub",
+            ),
             ActiveTab::Cleaner => ("Dọn rác & Trùng lặp", "Giải phóng dung lượng và phát hiện bản cài trùng"),
             ActiveTab::Folders => ("Thư mục quét", "Các thư mục chứa game tự động quét và theo dõi"),
             ActiveTab::Sites => ("Trang web nguồn", "Nguồn kiểm tra phiên bản mới và link tải"),
@@ -1531,7 +1701,6 @@ impl GameVaultApp {
             Vec::new()
         };
         let total_lib_size = self.total_library_size();
-        let fav_count = self.count_favorites();
         let view_mode = self.data.view_mode;
 
         // Responsive inspector sizing:
@@ -1547,13 +1716,13 @@ impl GameVaultApp {
             204.0
         };
         let default_inspector_width: f32 = if vw >= 1380.0 {
-            420.0
+            368.0
         } else if vw >= 1120.0 {
-            370.0
+            340.0
         } else {
             320.0
         };
-        let max_inspector_w = (vw - sidebar_w - 320.0).clamp(290.0, 620.0);
+        let max_inspector_w = (vw - sidebar_w - 320.0).clamp(290.0, 540.0);
         let inspector_width: f32 = self
             .data
             .inspector_width_px
@@ -1570,7 +1739,6 @@ impl GameVaultApp {
         let compact_toolbar = list_pane_w < 600.0;
         let all_tags = analytics::collect_all_tags(&self.data.games, &self.data.custom_collections);
         let available_drives = self.available_drives();
-        let updates_count = self.count_updates();
         let secondary_filter_count = usize::from(matches!(
             self.status_filter,
             StatusFilter::NeedsReview | StatusFilter::UpToDate | StatusFilter::Unchecked
@@ -1584,14 +1752,33 @@ impl GameVaultApp {
             || self.tag_filter.is_some()
             || self.drive_filter.is_some();
         let bulk_count = self.selected_bulk_ids.len();
-        let next_sort = match self.data.sort_by {
-            SortBy::Alphabet => SortBy::Size,
-            SortBy::Size => SortBy::InstallDate,
-            SortBy::InstallDate => SortBy::WebUpdatedAt,
-            SortBy::WebUpdatedAt => SortBy::OfficialUpdatedAt,
-            SortBy::OfficialUpdatedAt => SortBy::Playtime,
-            SortBy::Playtime => SortBy::Alphabet,
+        let current_sort = self.data.sort_by;
+        let sort_entity = cx.entity();
+        let context_title: String = if self.active_tab == ActiveTab::Updates {
+            "Cập nhật".to_string()
+        } else if self.favorites_only {
+            "Yêu thích".to_string()
+        } else {
+            match self.status_filter {
+                StatusFilter::All => {
+                    if has_any_filter {
+                        "Đã lọc".to_string()
+                    } else {
+                        "Tất cả game".to_string()
+                    }
+                }
+                StatusFilter::UpdateAvailable => "Có bản mới".to_string(),
+                StatusFilter::NeedsReview => "Cần đối chiếu".to_string(),
+                StatusFilter::UpToDate => "Đã cập nhật".to_string(),
+                StatusFilter::Unchecked => "Chưa kiểm tra".to_string(),
+            }
         };
+        let context_clearable = self.active_tab == ActiveTab::Library && has_any_filter;
+        let upd_sub_counts = (
+            self.count_updates(),
+            self.count_needs_review(),
+            self.count_store_newer(),
+        );
         let extra_status_chips = [
             StatusFilter::NeedsReview,
             StatusFilter::UpToDate,
@@ -1635,97 +1822,62 @@ impl GameVaultApp {
                                         .gap_2()
                                         .flex_1()
                                         .min_w_0()
-                                        .when(self.active_tab == ActiveTab::Library, |left| {
-                                            let all_active = self.status_filter == StatusFilter::All
-                                                && !self.favorites_only;
-                                            let upd_active = self.status_filter
-                                                == StatusFilter::UpdateAvailable
-                                                && !self.favorites_only;
-                                            let fav_active = self.favorites_only;
-                                            left.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_0p5()
-                                                    .p_0p5()
-                                                    .rounded_xl()
-                                                    .bg(cx.theme().secondary)
-                                                    .flex_shrink_0()
-                                                    .child(
-                                                        Button::new("flt-seg-all")
-                                                            .xsmall()
-                                                            .when(all_active, |b| b.primary())
-                                                            .when(!all_active, |b| b.ghost())
-                                                            .label("Tất cả")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.status_filter =
-                                                                        StatusFilter::All;
-                                                                    this.favorites_only = false;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        Button::new("flt-seg-upd")
-                                                            .xsmall()
-                                                            .when(upd_active, |b| b.primary())
-                                                            .when(!upd_active, |b| b.ghost())
-                                                            .label(if updates_count > 0 {
-                                                                format!("Mới ({updates_count})")
-                                                            } else {
-                                                                "Bản mới".to_string()
+                                        .child(
+                                            // Contextual title: `Tất cả game · 125` (+ × clear filter)
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .flex_shrink_0()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .child(context_title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!("· {total_shown}")),
+                                                )
+                                                .when(context_clearable, |t| {
+                                                    t.child(
+                                                        div()
+                                                            .id("lib-clear-filter")
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .size(px(18.))
+                                                            .rounded_full()
+                                                            .bg(cx.theme().secondary)
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(cx.theme().list_hover))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "Xóa bộ lọc",
+                                                                )
+                                                                .build(window, cx)
                                                             })
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.status_filter =
-                                                                        StatusFilter::UpdateAvailable;
-                                                                    this.favorites_only = false;
-                                                                    cx.notify();
-                                                                },
-                                                            )),
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.status_filter = StatusFilter::All;
+                                                                this.favorites_only = false;
+                                                                this.play_status_filter = None;
+                                                                this.tag_filter = None;
+                                                                this.drive_filter = None;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(
+                                                                Icon::new(IconName::Close)
+                                                                    .xsmall()
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    ),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        Button::new("flt-seg-fav")
-                                                            .xsmall()
-                                                            .when(fav_active, |b| b.primary())
-                                                            .when(!fav_active, |b| b.ghost())
-                                                            .icon(
-                                                                Icon::new(if fav_active {
-                                                                    IconName::StarFill
-                                                                } else {
-                                                                    IconName::Star
-                                                                })
-                                                                .when(
-                                                                    !fav_active && fav_count > 0,
-                                                                    |ic| {
-                                                                        ic.text_color(
-                                                                            cx.theme().warning,
-                                                                        )
-                                                                    },
-                                                                ),
-                                                            )
-                                                            .tooltip(format!(
-                                                                "Lọc game yêu thích ({fav_count})"
-                                                            ))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.toggle_favorites_only(cx);
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
-                                        })
-                                        .when(self.active_tab == ActiveTab::Updates, |left| {
-                                            left.child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_bold()
-                                                    .flex_shrink_0()
-                                                    .child(format!("Có bản mới ({total_shown})")),
-                                            )
-                                        })
+                                                }),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
@@ -1733,7 +1885,7 @@ impl GameVaultApp {
                                                 .items_center()
                                                 .flex_1()
                                                 .min_w(px(140.))
-                                                .max_w(px(260.))
+                                                .max_w(px(340.))
                                                 .px_2()
                                                 .rounded_lg()
                                                 .bg(cx.theme().secondary)
@@ -1816,14 +1968,36 @@ impl GameVaultApp {
                                             )
                                         })
                                         .child(
-                                            Button::new("btn-cycle-sort")
+                                            Button::new("btn-sort-menu")
                                                 .ghost()
                                                 .xsmall()
                                                 .label(self.data.sort_by.label())
-                                                .tooltip("Bấm để đổi tiêu chí sắp xếp")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.set_sort_by(next_sort, cx);
-                                                })),
+                                                .dropdown_caret(true)
+                                                .dropdown_menu(move |menu, _, _| {
+                                                    let mut menu = menu.label("Sắp xếp theo");
+                                                    for s in [
+                                                        SortBy::Alphabet,
+                                                        SortBy::Size,
+                                                        SortBy::InstallDate,
+                                                        SortBy::Playtime,
+                                                        SortBy::WebUpdatedAt,
+                                                        SortBy::OfficialUpdatedAt,
+                                                    ] {
+                                                        let ent = sort_entity.clone();
+                                                        menu = menu.item(
+                                                            PopupMenuItem::new(s.label())
+                                                                .checked(current_sort == s)
+                                                                .on_click(move |_, _, cx| {
+                                                                    ent.update(cx, |this, cx| {
+                                                                        if this.data.sort_by != s {
+                                                                            this.set_sort_by(s, cx);
+                                                                        }
+                                                                    });
+                                                                }),
+                                                        );
+                                                    }
+                                                    menu
+                                                }),
                                         )
                                         .child(
                                             Button::new("btn-sort-dir")
@@ -1898,6 +2072,106 @@ impl GameVaultApp {
                                         ),
                                 ),
                         )
+                        .when(self.active_tab == ActiveTab::Updates, |pane| {
+                            // Updates Triage Hub: 3 sub-tabs (counts match the sidebar exactly)
+                            let (n_upd, n_review, n_store) = upd_sub_counts;
+                            let cur = self.updates_sub_tab;
+                            let tabs: [(UpdatesSubTab, &'static str, usize, Hsla); 3] = [
+                                (
+                                    UpdatesSubTab::UpdateAvailable,
+                                    "Có bản mới",
+                                    n_upd,
+                                    cx.theme().warning,
+                                ),
+                                (
+                                    UpdatesSubTab::NeedsReview,
+                                    "Cần đối chiếu",
+                                    n_review,
+                                    cx.theme().info,
+                                ),
+                                (
+                                    UpdatesSubTab::StoreNewer,
+                                    "Store mới hơn Web",
+                                    n_store,
+                                    cx.theme().success,
+                                ),
+                            ];
+                            pane.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .mx_3()
+                                    .mb_1p5()
+                                    .p_0p5()
+                                    .rounded_lg()
+                                    .bg(cx.theme().secondary.opacity(0.6))
+                                    .children(tabs.into_iter().enumerate().map(
+                                        |(i, (tab, label, count, accent))| {
+                                            let active = cur == tab;
+                                            div()
+                                                .id(SharedString::from(format!("upd-subtab-{i}")))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .h(px(26.))
+                                                .px_2p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .when(active, |el| {
+                                                    el.bg(cx.theme().background)
+                                                        .shadow_xs()
+                                                        .font_semibold()
+                                                        .text_color(cx.theme().foreground)
+                                                })
+                                                .when(!active, |el| {
+                                                    el.text_color(cx.theme().muted_foreground)
+                                                        .hover(|s| s.bg(cx.theme().list_hover))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.updates_sub_tab = tab;
+                                                    if tab == UpdatesSubTab::UpdateAvailable {
+                                                        this.data.sort_by = SortBy::WebUpdatedAt;
+                                                        this.data.sort_dir = SortDirection::Desc;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .size(px(6.))
+                                                        .rounded_full()
+                                                        .bg(if count > 0 {
+                                                            accent
+                                                        } else {
+                                                            cx.theme().muted_foreground.opacity(0.35)
+                                                        }),
+                                                )
+                                                .child(label)
+                                                .child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded_full()
+                                                        .bg(if active {
+                                                            accent.opacity(0.16)
+                                                        } else {
+                                                            cx.theme().secondary
+                                                        })
+                                                        .text_color(if active {
+                                                            accent
+                                                        } else {
+                                                            cx.theme().muted_foreground
+                                                        })
+                                                        .font_semibold()
+                                                        .child(count.to_string()),
+                                                )
+                                        },
+                                    )),
+                            )
+                        })
                         .when(
                             view_mode == ViewMode::Table && self.show_table_columns_drawer,
                             |pane| {
@@ -3190,7 +3464,7 @@ impl GameVaultApp {
                                                 Button::new("bulk-deep-uninstall")
                                                     .danger()
                                                     .xsmall()
-                                                    .icon(IconName::Delete)
+                                                    .icon(IconName::TriangleAlert)
                                                     .label("Gỡ sâu...")
                                                     .tooltip(
                                                         "Quét & gỡ cài đặt sâu lần lượt các game đã chọn (kèm AppData, Save, Shortcut, Registry)",
@@ -3221,7 +3495,12 @@ impl GameVaultApp {
                                         .flex_col()
                                         .gap_3()
                                         .children(groups.into_iter().map(|grp| {
-                                            self.render_drive_group_section(grp, total_lib_size, cx)
+                                            self.render_drive_group_section(
+                                                grp,
+                                                total_lib_size,
+                                                list_pane_w,
+                                                cx,
+                                            )
                                         })),
                                 )
                                 .vertical_scrollbar(&self.library_scroll)
@@ -3257,9 +3536,15 @@ impl GameVaultApp {
                                         .overflow_y_scroll()
                                         .track_scroll(&self.library_scroll)
                                         .p_3()
-                                        .child(
-                                            div().flex().flex_row().flex_wrap().gap_3().children(
-                                                games.into_iter().map(|g| {
+                                        .child({
+                                            let (card_w, _) =
+                                                Self::fluid_grid_metrics(list_pane_w);
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .flex_wrap()
+                                                .gap(px(14.))
+                                                .children(games.into_iter().map(|g| {
                                                     let is_selected =
                                                         self.selected_game_id.as_deref()
                                                             == Some(g.id.as_str());
@@ -3267,11 +3552,11 @@ impl GameVaultApp {
                                                         &g,
                                                         is_selected,
                                                         true,
+                                                        card_w,
                                                         cx,
                                                     )
-                                                }),
-                                            ),
-                                        ),
+                                                }))
+                                        }),
                                 )
                                 .vertical_scrollbar(&self.library_scroll)
                                 .into_any_element()
@@ -3299,11 +3584,12 @@ impl GameVaultApp {
                                                         let is_selected =
                                                             this.selected_game_id.as_deref()
                                                                 == Some(g.id.as_str());
-                                                        div().w_full().pb_2().child(
+                                                        div().w_full().pb_1().child(
                                                             this.render_game_row(
                                                                 g,
                                                                 is_selected,
                                                                 true,
+                                                                list_pane_w,
                                                                 cx,
                                                             ),
                                                         )
@@ -3424,6 +3710,7 @@ impl GameVaultApp {
         &self,
         group: DriveGroup,
         total_lib_size: u64,
+        pane_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let collapsed = self.collapsed_drives.contains(&group.drive);
@@ -3588,25 +3875,29 @@ impl GameVaultApp {
                         .overflow_x_scrollbar()
                         .child(self.render_games_table_view(group.games, false, cx)),
                 ),
-                ViewMode::Grid => el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap_3()
-                        .pl_1()
-                        .children(group.games.into_iter().map(|g| {
-                            let is_selected =
-                                self.selected_game_id.as_deref() == Some(g.id.as_str());
-                            self.render_game_grid_card(&g, is_selected, false, cx)
-                        })),
-                ),
+                ViewMode::Grid => {
+                    // Group cards sit inside an extra 4px left inset + section padding
+                    let (card_w, _) = Self::fluid_grid_metrics((pane_w - 8.0).max(320.0));
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(14.))
+                            .pl_1()
+                            .children(group.games.into_iter().map(|g| {
+                                let is_selected =
+                                    self.selected_game_id.as_deref() == Some(g.id.as_str());
+                                self.render_game_grid_card(&g, is_selected, false, card_w, cx)
+                            })),
+                    )
+                }
                 ViewMode::List => el.child(
-                    div().flex().flex_col().gap_2().pl_1().children(
+                    div().flex().flex_col().gap_1().pl_1().children(
                         group.games.into_iter().map(|g| {
                             let is_selected =
                                 self.selected_game_id.as_deref() == Some(g.id.as_str());
-                            self.render_game_row(&g, is_selected, false, cx)
+                            self.render_game_row(&g, is_selected, false, pane_w, cx)
                         }),
                     ),
                 ),
@@ -3689,6 +3980,7 @@ impl GameVaultApp {
         game: &GameEntry,
         is_selected: bool,
         show_drive_tag: bool,
+        pane_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let game_id = game.id.clone();
@@ -3697,6 +3989,8 @@ impl GameVaultApp {
         let game_id_check = game.id.clone();
         let game_id_fav = game.id.clone();
         let game_id_play = game.id.clone();
+        let game_id_sync = game.id.clone();
+        let game_id_skip = game.id.clone();
         let is_bulk = self.selected_bulk_ids.contains(&game.id);
         let is_running = self.running_game_id.as_deref() == Some(game.id.as_str());
         let has_exe = game.executable.is_some();
@@ -3704,6 +3998,8 @@ impl GameVaultApp {
         let entity = cx.entity();
         let game_ctx = game.clone();
         let play_status = game.play_status;
+        let in_updates_tab = self.active_tab == ActiveTab::Updates;
+        let show_meta_cols = pane_w >= 520.0;
         let playtime_label = if game.playtime_seconds > 0 {
             Some(format_playtime(game.playtime_seconds))
         } else {
@@ -3733,51 +4029,75 @@ impl GameVaultApp {
         let show_bulk_box = self.bulk_select_mode || !self.selected_bulk_ids.is_empty();
         let row_group = SharedString::from(format!("row-grp-{}", game.id));
 
-        // Clean concise 2nd line: size • drive • playtime
+        // 2nd line tail
         let mut sub_tail: Vec<String> = Vec::new();
-        if let Some(sz) = size_label {
-            sub_tail.push(sz);
-        }
-        if show_drive_tag {
-            sub_tail.push(format!("Ổ {}", game.drive));
-        }
-        if let Some(pt) = playtime_label {
-            sub_tail.push(pt);
-        } else if let Some(d) = date_label {
-            sub_tail.push(d);
-        }
-        if link_count > 0 && remote_ver.is_none() {
-            sub_tail.push(format!("{link_count} link"));
+        if in_updates_tab {
+            // Triage context: web source + web post date (+ store date when known)
+            if let Some(r) = game.remote.as_ref() {
+                if !r.site_name.trim().is_empty() {
+                    sub_tail.push(r.site_name.clone());
+                }
+                if let Some(d) = r.effective_web_date() {
+                    sub_tail.push(format!(
+                        "Web {}",
+                        d.with_timezone(&Local).format("%d/%m/%Y")
+                    ));
+                }
+            }
+            if let Some(off) = game.official_update.as_ref() {
+                sub_tail.push(format!(
+                    "Store {}",
+                    off.updated_at.with_timezone(&Local).format("%d/%m/%Y")
+                ));
+            }
+        } else {
+            if !show_meta_cols {
+                if let Some(sz) = size_label.clone() {
+                    sub_tail.push(sz);
+                }
+                if show_drive_tag {
+                    sub_tail.push(format!("Ổ {}", game.drive));
+                }
+            }
+            if let Some(pt) = playtime_label {
+                sub_tail.push(pt);
+            } else if let Some(d) = date_label {
+                sub_tail.push(d);
+            }
+            if link_count > 0 && remote_ver.is_none() {
+                sub_tail.push(format!("{link_count} link"));
+            }
         }
         let sub_tail_str = sub_tail.join(" • ");
+        let show_triage_actions = in_updates_tab
+            && remote_ver.is_some()
+            && matches!(
+                game.status,
+                UpdateStatus::UpdateAvailable | UpdateStatus::NeedsReview
+            );
+        let overlay_bg = cx.theme().background.blend(cx.theme().list_hover);
 
         div()
             .id(SharedString::from(format!("row-{}", game.id)))
             .group(row_group.clone())
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
             .w_full()
             .overflow_hidden()
             .px_2p5()
             .py_2()
             .gap_3()
-            .rounded_xl()
+            .rounded_lg()
             .cursor_pointer()
-            .when(is_selected, |el| {
-                // Arc / Things 3 lifted Bento card when selected
-                el.bg(cx.theme().list_active).shadow_sm()
-            })
-            .when(!is_selected, |el| {
-                // Whisper-clean transparent row at rest, soft warm pill on hover
-                el.hover(|s| s.bg(cx.theme().list_hover))
-            })
+            .when(is_selected, |el| el.bg(cx.theme().list_active))
+            .when(!is_selected, |el| el.hover(|s| s.bg(cx.theme().list_hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(game_id.clone(), window, cx);
             }))
             .child(
-                // Subtle left terracotta accent bar (visible when selected, zero layout shift)
+                // Left accent bar (visible when selected, zero layout shift)
                 div()
                     .w(px(3.))
                     .h(px(28.))
@@ -3800,10 +4120,7 @@ impl GameVaultApp {
                         ),
                 )
             })
-            .child(
-                // Cinematic 60x34 Mini-Banner thumbnail (falls back cleanly to cover / icon / monogram)
-                render_game_mini_banner(game, 60.0, 34.0, cx),
-            )
+            .child(render_game_mini_banner(game, 60.0, 34.0, cx))
             .child(
                 div()
                     .flex()
@@ -3813,23 +4130,28 @@ impl GameVaultApp {
                     .overflow_hidden()
                     .gap_0p5()
                     .child(
-                        // Line 1: Bold Game Title + subtle running / auto-tag badges
+                        // Line 1: title + badges glued right after the name
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap_1p5()
                             .min_w_0()
-                            .w_full()
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
                                     .text_sm()
                                     .font_semibold()
                                     .truncate()
                                     .child(game.display_name().to_string()),
                             )
+                            .when(is_fav, |el| {
+                                el.child(
+                                    Icon::new(IconName::StarFill)
+                                        .xsmall()
+                                        .text_color(cx.theme().warning),
+                                )
+                            })
                             .when(is_running, |el| {
                                 el.child(div().flex_shrink_0().child(render_running_badge(
                                     &format!("row-run-{}", game.id),
@@ -3839,12 +4161,11 @@ impl GameVaultApp {
                             .children(special_tags.into_iter().map(|(short, bg, fg)| {
                                 div()
                                     .flex_shrink_0()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_md()
+                                    .px_1()
+                                    .rounded_sm()
                                     .bg(bg)
                                     .text_xs()
-                                    .font_medium()
+                                    .font_semibold()
                                     .text_color(fg)
                                     .child(short)
                             }))
@@ -3857,7 +4178,7 @@ impl GameVaultApp {
                             }),
                     )
                     .child(
-                        // Line 2: Clean version (double-click to edit) -> remote • size • drive
+                        // Line 2: version (double-click to edit) → remote • tail
                         div()
                             .flex()
                             .flex_row()
@@ -3910,26 +4231,106 @@ impl GameVaultApp {
                             }),
                     ),
             )
+            .when(show_triage_actions, |el| {
+                // Updates Triage quick actions (always visible in the Updates tab)
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(SharedString::from(format!("upd-done-{}", game.id)))
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::Check)
+                                .label("Đã cập nhật")
+                                .tooltip("Đồng bộ version máy bằng bản Web")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.sync_local_version_to_web(&game_id_sync, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("upd-skip-{}", game.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("Bỏ qua")
+                                .tooltip("Bỏ qua bản cập nhật này")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ignore_remote_version(&game_id_skip, window, cx);
+                                })),
+                        ),
+                )
+            })
+            .when(show_meta_cols && !in_updates_tab, |el| {
+                // Tabular metadata columns: size (right-aligned) + drive pill
+                el.child(
+                    div()
+                        .w(px(68.))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(size_label.clone().unwrap_or_else(|| "—".to_string())),
+                )
+                .child(
+                    div()
+                        .w(px(30.))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .when(show_drive_tag, |c| {
+                            c.child(
+                                div()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(game.drive.trim_end_matches(':').to_string()),
+                            )
+                        }),
+                )
+            })
             .child(
-                // Right action zone: "Silent normal states" + hover-revealed Quick Play / Star / Check
+                // Fixed-width status column (never shifts)
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
+                    .w(px(78.))
                     .flex_shrink_0()
-                    .when(has_exe, |el| {
-                        // 1-click Quick Play button: revealed cleanly on hover or selected
-                        let grp = row_group.clone();
-                        el.child(
-                            div()
-                                .when(!is_selected && !is_running, |d| {
-                                    d.opacity(0.0).group_hover(grp, |s| s.opacity(1.0))
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(
+                    .flex()
+                    .justify_end()
+                    .child(render_quiet_row_status(&game.id, &game.status, cx)),
+            )
+            .child(
+                // Hover Quick-Action overlay pill (absolute → zero layout shift)
+                div()
+                    .absolute()
+                    .right_2()
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .invisible()
+                    .group_hover(row_group.clone(), |s| s.visible())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_0p5()
+                            .p_0p5()
+                            .rounded_lg()
+                            .bg(overlay_bg)
+                            .border_1()
+                            .border_color(themes::card_hairline_border(self.data.dark_mode))
+                            .shadow_sm()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .when(has_exe, |el| {
+                                el.child(
                                     Button::new(SharedString::from(format!(
                                         "play-row-{}",
                                         game.id
@@ -3941,17 +4342,8 @@ impl GameVaultApp {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.launch_game(game_id_play.clone(), window, cx);
                                     })),
-                                ),
-                        )
-                    })
-                    .child({
-                        // Star: always visible when favorited; hollow star hidden at rest until hover/selected
-                        let grp = row_group.clone();
-                        div()
-                            .when(!is_fav && !is_selected, |d| {
-                                d.opacity(0.0).group_hover(grp, |s| s.opacity(1.0))
+                                )
                             })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new(SharedString::from(format!("fav-row-{}", game.id)))
                                     .ghost()
@@ -3977,21 +4369,6 @@ impl GameVaultApp {
                                         this.toggle_favorite(&game_id_fav, cx);
                                     })),
                             )
-                    })
-                    .child(render_quiet_row_status(
-                        &game.id,
-                        &game.status,
-                        remote_ver.as_deref(),
-                        cx,
-                    ))
-                    .child({
-                        // Check button: hidden at rest, revealed cleanly on hover or selected
-                        let grp = row_group.clone();
-                        div()
-                            .when(!is_selected, |d| {
-                                d.opacity(0.0).group_hover(grp, |s| s.opacity(1.0))
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new(SharedString::from(format!("chk-{}", game.id)))
                                     .ghost()
@@ -4005,8 +4382,8 @@ impl GameVaultApp {
                                             cx,
                                         );
                                     })),
-                            )
-                    }),
+                            ),
+                    ),
             )
             .context_menu(move |menu, _, _| {
                 build_game_context_menu(menu, entity.clone(), game_ctx.clone(), is_bulk)
@@ -4014,106 +4391,248 @@ impl GameVaultApp {
             .into_any_element()
     }
 
+    /// Fluid poster-wall geometry derived from the list pane width:
+    /// returns `(card_w, poster_h)` so the grid fills 100% of the pane (no dead right strip).
+    fn fluid_grid_metrics(pane_w: f32) -> (f32, f32) {
+        let gap = 14.0_f32;
+        // Account for sheet outer padding (10px), scroll container px_3 (24px), scrollbar gutter (14px)
+        let avail = (pane_w - 50.0).max(280.0);
+        let cols = (((avail + gap) / (164.0 + gap)).floor() as usize).clamp(2, 7);
+        let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32)
+            .floor()
+            .max(142.0);
+        let poster_h = (card_w * 1.42).round();
+        (card_w, poster_h)
+    }
+
     fn render_game_grid_card(
         &self,
         game: &GameEntry,
         is_selected: bool,
         show_drive_tag: bool,
+        card_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let game_id = game.id.clone();
         let game_id_fav = game.id.clone();
+        let game_id_play = game.id.clone();
         let is_bulk = self.selected_bulk_ids.contains(&game.id);
         let entity = cx.entity();
         let game_ctx = game.clone();
         let is_running = self.running_game_id.as_deref() == Some(game.id.as_str());
         let is_fav = game.favorite;
+        let has_exe = game.executable.is_some();
         let play_status = game.play_status;
-        let cover_valid = game.cover_path.clone();
-        let local_ver = game
-            .effective_version()
-            .unwrap_or("Chưa rõ ver")
-            .to_string();
+        let poster_h = (card_w * 1.42).round();
+        let cover = game.cover_path.clone();
+        let banner = game.banner_path.clone();
+        let local_ver = compact_version_short(game.effective_version().unwrap_or("Chưa rõ ver"));
+        let has_update = matches!(game.status, UpdateStatus::UpdateAvailable);
+        let remote_ver = game
+            .remote
+            .as_ref()
+            .and_then(|r| r.latest_version.as_deref())
+            .map(compact_version_short);
         let size_label = game.size_bytes.map(format_bytes);
         let playtime_label = if game.playtime_seconds > 0 {
             Some(format_playtime(game.playtime_seconds))
         } else {
             None
         };
-        let (fallback_bg, fallback_fg) = monogram_palette(game.display_name());
+        let special_tags = collect_special_auto_badges(&game.tags);
+        let (accent, _) = monogram_palette(game.display_name());
+        let card_grp = SharedString::from(format!("card-grp-{}", game.id));
+        let slate = if self.data.dark_mode {
+            hsla(0.61, 0.24, 0.09, 1.0)
+        } else {
+            hsla(0.61, 0.22, 0.16, 1.0)
+        };
+
+        // Dark translucent pill — readable on ANY artwork (bright posters included)
+        let poster_pill = |label: SharedString, dot: Hsla| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(20.))
+                .px_1p5()
+                .rounded_full()
+                .bg(hsla(0., 0., 0.06, 0.82))
+                .border_1()
+                .border_color(hsla(0., 0., 1., 0.14))
+                .text_xs()
+                .font_semibold()
+                .text_color(hsla(0., 0., 0.97, 1.0))
+                .child(div().size(px(6.)).rounded_full().bg(dot))
+                .child(label)
+        };
+
+        let status_pill: Option<AnyElement> = if is_running {
+            Some(poster_pill("Đang chơi".into(), cx.theme().success).into_any_element())
+        } else {
+            match &game.status {
+                UpdateStatus::UpdateAvailable => {
+                    Some(poster_pill("Bản mới".into(), cx.theme().warning).into_any_element())
+                }
+                UpdateStatus::NeedsReview => {
+                    Some(poster_pill("Đối chiếu".into(), cx.theme().info).into_any_element())
+                }
+                UpdateStatus::UpToDate => {
+                    Some(poster_pill("Mới nhất".into(), cx.theme().success).into_any_element())
+                }
+                UpdateStatus::Checking => Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .rounded_full()
+                        .bg(hsla(0., 0., 0.06, 0.82))
+                        .child(Spinner::new().xsmall().color(cx.theme().info))
+                        .into_any_element(),
+                ),
+                _ => None,
+            }
+        };
+
+        let artwork: AnyElement = if let Some(cover_path) = cover {
+            // Real vertical poster: vivid artwork + light bottom-only scrim (55% → 100%)
+            div()
+                .size_full()
+                .relative()
+                .child(img(cover_path).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(hsla(0., 0., 0., 0.0), 0.55),
+                        linear_color_stop(hsla(0., 0., 0., 0.55), 1.0),
+                    )),
+                )
+                .into_any_element()
+        } else if let Some(banner_path) = banner {
+            // Wide banner on the top half, melting into a deep accent-tinted slate
+            let banner_h = (poster_h * 0.5).round();
+            div()
+                .size_full()
+                .relative()
+                .bg(slate)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(accent.opacity(0.0), 0.35),
+                            linear_color_stop(accent.opacity(0.22), 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(banner_h))
+                        .overflow_hidden()
+                        .child(img(banner_path).size_full().object_fit(ObjectFit::Cover)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(banner_h * 0.45))
+                        .h(px(banner_h * 0.56))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(slate.opacity(0.0), 0.0),
+                            linear_color_stop(slate, 1.0),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(poster_h - banner_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded_xl()
+                                .shadow_lg()
+                                .child(render_game_logo(game, 44.0, cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            // Icon/text only: deep slate + soft 16% accent glow + centered 56×56 icon.
+            // The game name is NOT repeated here (it lives once in the footer).
+            div()
+                .size_full()
+                .relative()
+                .bg(slate)
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(accent.opacity(0.16), 0.0),
+                        linear_color_stop(accent.opacity(0.0), 0.75),
+                    )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded_xl()
+                                .shadow_lg()
+                                .child(render_game_logo(game, 56.0, cx)),
+                        ),
+                )
+                .into_any_element()
+        };
 
         div()
             .id(SharedString::from(format!("card-{}", game.id)))
+            .group(card_grp.clone())
             .flex()
             .flex_col()
-            .w(px(176.))
+            .w(px(card_w))
             .flex_shrink_0()
             .rounded_xl()
             .overflow_hidden()
             .cursor_pointer()
+            .border_1()
             .when(is_selected, |el| {
-                el.bg(cx.theme().list_active).shadow_md()
+                el.bg(cx.theme().list_active)
+                    .border_color(cx.theme().primary.opacity(0.65))
+                    .shadow_md()
             })
             .when(!is_selected, |el| {
                 el.bg(cx.theme().group_box)
-                    .shadow_xs()
+                    .border_color(themes::card_hairline_border(self.data.dark_mode))
                     .hover(|s| s.bg(cx.theme().list_hover).shadow_sm())
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(game_id.clone(), window, cx);
             }))
             .child(
-                // Vertical 176x240 Steam poster / stylized fallback with overlays
                 div()
                     .relative()
-                    .w(px(176.))
-                    .h(px(240.))
+                    .w(px(card_w))
+                    .h(px(poster_h))
                     .overflow_hidden()
-                    .bg(cx.theme().secondary)
-                    .child(if let Some(cover_path) = cover_valid {
-                        img(cover_path)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .p_3()
-                            .gap_2p5()
-                            .bg(linear_gradient(
-                                155.,
-                                linear_color_stop(fallback_bg, 0.0),
-                                linear_color_stop(fallback_bg.opacity(0.45), 1.0),
-                            ))
-                            .child(render_game_logo(game, 64.0, cx))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_bold()
-                                    .text_color(fallback_fg)
-                                    .truncate()
-                                    .max_w_full()
-                                    .child(game.display_name().to_string()),
-                            )
-                            .into_any_element()
-                    })
+                    .bg(slate)
+                    .child(artwork)
                     .child(
-                        // Subtle bottom scrim so overlaid badges remain crisp over bright artwork
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(hsla(0., 0., 0., 0.16), 0.0),
-                                linear_color_stop(hsla(0., 0., 0., 0.62), 1.0),
-                            )),
-                    )
-                    .child(
-                        // Top overlay bar: status/running badge on left, favorite star on right
+                        // Top overlay: status pill (left) + favorite (right, only if fav or hover)
                         div()
                             .absolute()
                             .top_2()
@@ -4124,27 +4643,17 @@ impl GameVaultApp {
                             .items_start()
                             .justify_between()
                             .gap_1()
-                            .child(if is_running {
-                                render_running_badge(&format!("card-run-{}", game.id), cx)
-                            } else if matches!(
-                                game.status,
-                                UpdateStatus::UpdateAvailable
-                                    | UpdateStatus::Checking
-                                    | UpdateStatus::UpToDate
-                                    | UpdateStatus::NeedsReview
-                            ) {
-                                render_status_badge(
-                                    &format!("card-{}", game.id),
-                                    &game.status,
-                                    cx,
-                                )
-                            } else {
-                                div().into_any_element()
-                            })
+                            .child(status_pill.unwrap_or_else(|| div().into_any_element()))
                             .child(
                                 div()
                                     .rounded_full()
-                                    .bg(hsla(0., 0., 0., 0.55))
+                                    .bg(hsla(0., 0., 0.06, 0.72))
+                                    .when(!is_fav, |d| {
+                                        d.invisible().group_hover(card_grp.clone(), |s| s.visible())
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         Button::new(SharedString::from(format!(
                                             "fav-card-{}",
@@ -4161,7 +4670,7 @@ impl GameVaultApp {
                                             .text_color(if is_fav {
                                                 cx.theme().warning
                                             } else {
-                                                hsla(0., 0., 0.92, 0.9)
+                                                hsla(0., 0., 0.95, 0.95)
                                             }),
                                         )
                                         .tooltip(if is_fav {
@@ -4181,11 +4690,9 @@ impl GameVaultApp {
                                 .absolute()
                                 .bottom_2()
                                 .left_2()
-                                .right_2()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
                                 .gap_1()
                                 .when(play_status != PlayStatus::None, |b| {
                                     b.child(render_play_status_tag(play_status))
@@ -4194,9 +4701,13 @@ impl GameVaultApp {
                                     b.child(
                                         div()
                                             .px_1p5()
-                                            .py_0p5()
-                                            .rounded_md()
-                                            .bg(hsla(0., 0., 0., 0.68))
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded_full()
+                                            .bg(hsla(0., 0., 0.06, 0.82))
+                                            .border_1()
+                                            .border_color(hsla(0., 0., 1., 0.14))
                                             .text_xs()
                                             .font_medium()
                                             .text_color(hsla(0., 0., 0.96, 1.0))
@@ -4204,21 +4715,70 @@ impl GameVaultApp {
                                     )
                                 }),
                         )
+                    })
+                    .when(has_exe, |el| {
+                        // Round ▶ quick-play button (bottom-right, on hover)
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom_2()
+                                .right_2()
+                                .invisible()
+                                .group_hover(card_grp.clone(), |s| s.visible())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "play-card-{}",
+                                        game.id
+                                    )))
+                                    .primary()
+                                    .small()
+                                    .rounded(px(999.))
+                                    .icon(IconName::Play)
+                                    .tooltip("Chơi ngay")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.launch_game(game_id_play.clone(), window, cx);
+                                    })),
+                                ),
+                        )
                     }),
             )
             .child(
-                // Card footer metadata
+                // Ultra-compact 2-line footer
                 div()
                     .flex()
                     .flex_col()
-                    .p_2p5()
-                    .gap_1()
+                    .px_2p5()
+                    .py_2()
+                    .gap_0p5()
                     .child(
                         div()
-                            .text_xs()
-                            .font_semibold()
-                            .truncate()
-                            .child(game.display_name().to_string()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .truncate()
+                                    .child(game.display_name().to_string()),
+                            )
+                            .children(special_tags.into_iter().take(1).map(|(short, bg, fg)| {
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(short)
+                            })),
                     )
                     .child(
                         div()
@@ -4229,21 +4789,29 @@ impl GameVaultApp {
                             .gap_1()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(div().truncate().child(local_ver))
-                            .when_some(size_label, |el, sz| {
-                                el.child(div().flex_shrink_0().font_medium().child(sz))
+                            .child(match (has_update, remote_ver) {
+                                (true, Some(rv)) => div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(cx.theme().warning)
+                                    .font_medium()
+                                    .child(format!("{local_ver} → {rv}")),
+                                _ => div().min_w_0().truncate().child(local_ver),
+                            })
+                            .child({
+                                let mut right: Vec<String> = Vec::new();
+                                if let Some(sz) = size_label {
+                                    right.push(sz);
+                                }
+                                if show_drive_tag {
+                                    right.push(game.drive.clone());
+                                }
+                                div()
+                                    .flex_shrink_0()
+                                    .font_medium()
+                                    .child(right.join(" · "))
                             }),
-                    )
-                    .when(show_drive_tag, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(Tag::secondary().small().child(game.drive.clone())),
-                        )
-                    }),
+                    ),
             )
             .context_menu(move |menu, _, _| {
                 build_game_context_menu(menu, entity.clone(), game_ctx.clone(), is_bulk)
@@ -4747,25 +5315,77 @@ impl GameVaultApp {
                                                     )),
                                             )
                                             .child({
-                                                let game_id_uninst = game.id.clone();
-                                                Button::new("insp-deep-uninstall-top")
-                                                    .danger()
+                                                // Overflow `⋯` menu — destructive "Gỡ sâu" isolated here
+                                                let ent = cx.entity();
+                                                let id_art = game.id.clone();
+                                                let id_ver = game.id.clone();
+                                                let id_uninst = game.id.clone();
+                                                Button::new("insp-more-menu")
                                                     .ghost()
                                                     .xsmall()
-                                                    .icon(IconName::Delete)
-                                                    .label("Gỡ sâu")
-                                                    .tooltip(
-                                                        "Gỡ cài đặt sâu: dọn thư mục game, AppData, Save, Shortcut & Registry",
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.open_deep_uninstall(
-                                                                game_id_uninst.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
+                                                    .label("⋯")
+                                                    .tooltip("Thêm thao tác")
+                                                    .dropdown_menu(move |menu, _, _| {
+                                                        let e1 = ent.clone();
+                                                        let e2 = ent.clone();
+                                                        let e3 = ent.clone();
+                                                        let id_art = id_art.clone();
+                                                        let id_ver = id_ver.clone();
+                                                        let id_uninst = id_uninst.clone();
+                                                        menu.item(
+                                                            PopupMenuItem::new("Đổi ảnh bìa Steam...")
+                                                                .icon(IconName::Palette)
+                                                                .on_click(move |_, window, cx| {
+                                                                    e1.update(cx, |this, cx| {
+                                                                        this.open_steam_picker(
+                                                                            id_art.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                }),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new("Sửa nhanh version...")
+                                                                .icon(IconName::Settings2)
+                                                                .on_click(move |_, window, cx| {
+                                                                    e2.update(cx, |this, cx| {
+                                                                        this.open_quick_version_edit(
+                                                                            id_ver.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                }),
+                                                        )
+                                                        .separator()
+                                                        .item(
+                                                            PopupMenuItem::element(|_, cx| {
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_row()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .text_color(cx.theme().danger)
+                                                                    .child(
+                                                                        Icon::new(
+                                                                            IconName::TriangleAlert,
+                                                                        )
+                                                                        .xsmall(),
+                                                                    )
+                                                                    .child("Gỡ sâu game...")
+                                                            })
+                                                            .on_click(move |_, window, cx| {
+                                                                e3.update(cx, |this, cx| {
+                                                                    this.open_deep_uninstall(
+                                                                        id_uninst.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }),
+                                                        )
+                                                    })
                                             }),
                                     )
                                     .when_some(steam_appid, |el, appid| {
@@ -4825,6 +5445,478 @@ impl GameVaultApp {
 
     pub fn render_folders_view(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let folders = self.data.scan_folders.clone();
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
+
+        // Group folders by drive (each drive gets ONE compact header + its folder rows)
+        let mut by_drive: std::collections::BTreeMap<String, Vec<_>> =
+            std::collections::BTreeMap::new();
+        for f in &folders {
+            by_drive
+                .entry(Self::folder_drive_label(&f.path))
+                .or_default()
+                .push(f.clone());
+        }
+        let total_games_in_folders: usize = folders
+            .iter()
+            .map(|f| self.folder_game_count(&f.path))
+            .sum();
+        let drive_count = by_drive.len();
+
+        let header = section_page_header(
+            IconName::FolderOpen,
+            cx.theme().primary,
+            "Thư mục quét",
+            format!(
+                "{} thư mục • {} game • {} ổ đĩa",
+                folders.len(),
+                total_games_in_folders,
+                drive_count
+            ),
+            Button::new("fld-rescan")
+                .outline()
+                .small()
+                .icon(IconName::RefreshCw)
+                .loading(self.is_scanning)
+                .label("Quét lại")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_scan(window, cx);
+                }))
+                .into_any_element(),
+            cx,
+        );
+
+        // 1-line compact "add folder" bar
+        let add_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .rounded_xl()
+            .bg(cx.theme().group_box)
+            .border_1()
+            .border_color(hairline)
+            .child(
+                Button::new("btn-pick-folder-native")
+                    .primary()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Chọn thư mục...")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.pick_folder_native(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.folder_path_input)),
+            )
+            .child(
+                Button::new("btn-add-folder-manual")
+                    .outline()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("Thêm")
+                    .tooltip("Thêm đường dẫn đã dán (mỗi thư mục con cấp 1 = 1 game)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_folder_from_input(window, cx);
+                    })),
+            );
+
+        let groups_el: AnyElement = if folders.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .p_8()
+                .rounded_xl()
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
+                .child(
+                    Icon::new(IconName::FolderOpen)
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(div().text_sm().font_semibold().child("Chưa có thư mục nào"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Bấm \"Chọn thư mục...\" để thêm thư mục chứa game trên các ổ đĩa của bạn."),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(by_drive.into_iter().map(|(drv, drv_folders)| {
+                    let disk_info = self.drive_stats.get(&drv).copied();
+                    let drv_games: usize = drv_folders
+                        .iter()
+                        .map(|f| self.folder_game_count(&f.path))
+                        .sum();
+                    let (pct, col) = disk_info
+                        .map(|d| {
+                            let p = d.used_percent();
+                            let c = if p >= 90.0 {
+                                cx.theme().danger
+                            } else if p >= 80.0 {
+                                cx.theme().warning
+                            } else {
+                                cx.theme().success
+                            };
+                            (p, c)
+                        })
+                        .unwrap_or((0.0, cx.theme().muted_foreground));
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded_xl()
+                        .overflow_hidden()
+                        .bg(cx.theme().group_box)
+                        .border_1()
+                        .border_color(hairline)
+                        .child(
+                            // Drive header: `Ổ B: • 39 game • 94% đầy • Trống 232.7 GB`
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .px_3p5()
+                                .pt_2p5()
+                                .pb_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .child(
+                                                    Icon::new(IconName::HardDrive)
+                                                        .small()
+                                                        .text_color(cx.theme().muted_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_bold()
+                                                        .child(format!("Ổ {drv}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!("• {drv_games} game")),
+                                                )
+                                                .when_some(disk_info, |r, d| {
+                                                    r.child(
+                                                        div()
+                                                            .font_semibold()
+                                                            .text_color(if pct >= 80.0 {
+                                                                col
+                                                            } else {
+                                                                cx.theme().muted_foreground
+                                                            })
+                                                            .child(format!(
+                                                                "• {}% đầy",
+                                                                pct.round() as u32
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(format!(
+                                                                "• Trống {}",
+                                                                format_bytes(d.free_bytes)
+                                                            )),
+                                                    )
+                                                }),
+                                        )
+                                        .when_some(disk_info, |r, d| {
+                                            r.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!(
+                                                        "Tổng {}",
+                                                        format_bytes(d.total_bytes)
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                .when(disk_info.is_some(), |c| {
+                                    c.child(
+                                        div()
+                                            .w_full()
+                                            .h(px(3.))
+                                            .rounded_full()
+                                            .bg(cx.theme().secondary)
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .rounded_full()
+                                                    .w(relative((pct / 100.0).clamp(0.0, 1.0)))
+                                                    .bg(col),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .children(drv_folders.into_iter().map(|folder| {
+                            let id_toggle = folder.id.clone();
+                            let id_del = folder.id.clone();
+                            let path_open = folder.path.to_string_lossy().to_string();
+                            let count = self.folder_game_count(&folder.path);
+                            let exists = self
+                                .folder_exists
+                                .get(&folder.id)
+                                .copied()
+                                .unwrap_or(true);
+                            let path_str = folder.path.to_string_lossy().to_string();
+                            let trimmed = path_str.trim_end_matches(['\\', '/']);
+                            let is_drive_root = folder.path.parent().is_none()
+                                || (trimmed.len() <= 2 && trimmed.ends_with(':'));
+                            let is_steam_common = folder
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("common"))
+                                .unwrap_or(false);
+                            let smart_label = if is_steam_common {
+                                "Steam Library (common)".to_string()
+                            } else {
+                                folder.label.clone()
+                            };
+
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .px_3p5()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(hairline)
+                                .hover(|s| s.bg(cx.theme().list_hover))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .flex_shrink_0()
+                                        .rounded_lg()
+                                        .bg(if exists {
+                                            cx.theme().primary.opacity(0.12)
+                                        } else {
+                                            cx.theme().danger.opacity(0.12)
+                                        })
+                                        .child(
+                                            Icon::new(if exists {
+                                                IconName::FolderOpen
+                                            } else {
+                                                IconName::CircleAlert
+                                            })
+                                            .small()
+                                            .text_color(if exists {
+                                                cx.theme().primary
+                                            } else {
+                                                cx.theme().danger
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .truncate()
+                                                        .when(!folder.enabled, |d| {
+                                                            d.text_color(
+                                                                cx.theme().muted_foreground,
+                                                            )
+                                                        })
+                                                        .child(smart_label),
+                                                )
+                                                .when(is_drive_root, |r| {
+                                                    r.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .flex_shrink_0()
+                                                            .px_1p5()
+                                                            .rounded_full()
+                                                            .bg(cx.theme().warning.opacity(0.15))
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(cx.theme().warning)
+                                                            .child(
+                                                                Icon::new(IconName::TriangleAlert)
+                                                                    .xsmall(),
+                                                            )
+                                                            .child("Gốc ổ đĩa"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .rounded_full()
+                                                        .bg(cx.theme().secondary)
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!("{count} game")),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(if exists {
+                                                    cx.theme().muted_foreground
+                                                } else {
+                                                    cx.theme().danger
+                                                })
+                                                .child(if exists {
+                                                    path_str.clone()
+                                                } else {
+                                                    format!("{path_str} (Không tồn tại)")
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .child(
+                                            Switch::new(SharedString::from(format!(
+                                                "sw-dir-{}",
+                                                folder.id
+                                            )))
+                                            .small()
+                                            .checked(folder.enabled)
+                                            .on_change(cx.listener(
+                                                move |this, val, window, cx| {
+                                                    this.toggle_scan_folder(
+                                                        &id_toggle, *val, window, cx,
+                                                    );
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "open-dir-{}",
+                                                folder.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(
+                                                Icon::new(IconName::FolderOpen)
+                                                    .xsmall()
+                                                    .text_color(cx.theme().foreground),
+                                            )
+                                            .tooltip("Mở trong Explorer")
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.open_target(&path_open, window, cx);
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "del-dir-{}",
+                                                folder.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(
+                                                Icon::new(IconName::Close)
+                                                    .xsmall()
+                                                    .text_color(cx.theme().danger),
+                                            )
+                                            .tooltip("Gỡ thư mục khỏi danh sách quét")
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.remove_scan_folder(&id_del, window, cx);
+                                                },
+                                            )),
+                                        ),
+                                )
+                        }))
+                }))
+                .into_any_element()
+        };
+
+        // Compact, de-emphasised exe-version fallback toggle (bottom)
+        let exe_fallback = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3p5()
+            .py_2p5()
+            .rounded_xl()
+            .border_1()
+            .border_color(hairline)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .child("Dự phòng đọc version từ file .exe"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Ưu tiên: Tên thư mục → version.txt / steam_emu.ini / GOG / MicrosoftGame.Config → Unity. Chỉ bật nếu muốn đoán thêm từ .exe."),
+                    ),
+            )
+            .child(
+                Switch::new("sw-exe-fallback")
+                    .small()
+                    .checked(self.data.use_exe_version_fallback)
+                    .on_change(cx.listener(|this, val, window, cx| {
+                        this.toggle_exe_version_fallback(*val, window, cx);
+                    })),
+            );
 
         div()
             .relative()
@@ -4837,544 +5929,20 @@ impl GameVaultApp {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.folders_scroll)
-                    .flex()
-                    .flex_col()
-                    .p_6()
-                    .gap_4()
-                    .child(
-                // Add folder card
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(cx.theme().group_box)
-                    .shadow_xs()
+                    .p_5()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child("Thêm thư mục gốc chứa game (hỗ trợ nhiều ổ đĩa)"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Mỗi thư mục con cấp 1 bên trong sẽ được nhận diện là 1 game. Quét song song đa luồng cực nhanh, tự lấy logo & tính dung lượng nền."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("btn-pick-folder-native")
-                                    .primary()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Chọn thư mục...")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pick_folder_native(window, cx);
-                                    })),
-                            )
-                            .child(div().flex_1().child(Input::new(&self.folder_path_input)))
-                            .child(
-                                Button::new("btn-add-folder-manual")
-                                    .outline()
-                                    .icon(IconName::Plus)
-                                    .label("Thêm đường dẫn")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_folder_from_input(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .child("Dự phòng đọc version từ file .exe (tắt mặc định)"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("App luôn ưu tiên: Tên thư mục → Game version.txt / steam_emu.ini / GOG / MicrosoftGame.Config → Unity Metadata. Chỉ bật mục này nếu muốn đoán thêm từ .exe."),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("sw-exe-fallback")
-                                    .small()
-                                    .checked(self.data.use_exe_version_fallback)
-                                    .on_change(cx.listener(|this, val, window, cx| {
-                                        this.toggle_exe_version_fallback(*val, window, cx);
-                                    })),
-                            ),
+                            .gap_4()
+                            .w_full()
+                            .max_w(px(1160.))
+                            .mx_auto()
+                            .child(header)
+                            .child(add_bar)
+                            .child(groups_el)
+                            .child(exe_fallback),
                     ),
-            )
-            .child({
-                // Deduplicated per-drive disk summary in a balanced 3-column Bento grid (zero clipping, no stretched orphan!)
-                let mut drive_counts: std::collections::BTreeMap<String, (usize, usize)> =
-                    std::collections::BTreeMap::new();
-                for f in &folders {
-                    let drv = Self::folder_drive_label(&f.path);
-                    let cnt = self.folder_game_count(&f.path);
-                    let entry = drive_counts.entry(drv).or_insert((0, 0));
-                    entry.0 += 1;
-                    entry.1 += cnt;
-                }
-                let drive_vec: Vec<(String, (usize, usize))> = drive_counts.into_iter().collect();
-                let cols = if drive_vec.len() <= 2 {
-                    drive_vec.len().max(1)
-                } else {
-                    3
-                };
-
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(!drive_vec.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2p5()
-                                .children(drive_vec.chunks(cols).map(|row| {
-                                    let missing = cols.saturating_sub(row.len());
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_2p5()
-                                        .w_full()
-                                        .children(row.iter().map(|(drv, (f_cnt, g_cnt))| {
-                                            let disk_info = self.drive_stats.get(drv).copied();
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .gap_2()
-                                                .p_3p5()
-                                                .rounded_xl()
-                                                .bg(cx.theme().group_box)
-                                                .shadow_xs()
-                                                // Line 1: Drive badge + folder/game count (left) & % pill (right)
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_row()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_2()
-                                                        .min_w_0()
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_row()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .min_w_0()
-                                                                .flex_1()
-                                                                .child(
-                                                                    div()
-                                                                        .flex_shrink_0()
-                                                                        .px_2()
-                                                                        .py_0p5()
-                                                                        .rounded_md()
-                                                                        .bg(cx.theme().primary.opacity(0.15))
-                                                                        .text_xs()
-                                                                        .font_bold()
-                                                                        .text_color(cx.theme().primary)
-                                                                        .child(format!("Ổ {drv}")),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_medium()
-                                                                        .text_color(cx.theme().muted_foreground)
-                                                                        .truncate()
-                                                                        .min_w_0()
-                                                                        .child(format!(
-                                                                            "{f_cnt} thư mục • {g_cnt} game"
-                                                                        )),
-                                                                ),
-                                                        )
-                                                        .when_some(disk_info, |h, d| {
-                                                            let pct = d.used_percent();
-                                                            let col = disk_usage_color(pct, cx);
-                                                            h.child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .px_2()
-                                                                    .py_0p5()
-                                                                    .rounded_full()
-                                                                    .bg(col.opacity(0.14))
-                                                                    .text_xs()
-                                                                    .font_semibold()
-                                                                    .text_color(col)
-                                                                    .child(format!(
-                                                                        "{}%",
-                                                                        pct.round() as u32
-                                                                    )),
-                                                            )
-                                                        }),
-                                                )
-                                                // Line 2: Clean progress bar
-                                                .when_some(disk_info, |b, d| {
-                                                    let pct = d.used_percent();
-                                                    let col = disk_usage_color(pct, cx);
-                                                    b.child(
-                                                        Progress::new(SharedString::from(format!(
-                                                            "fld-summary-disk-{drv}"
-                                                        )))
-                                                        .xsmall()
-                                                        .color(col)
-                                                        .value(pct),
-                                                    )
-                                                })
-                                                // Line 3: Free space (left) & Total capacity (right)
-                                                .when_some(disk_info, |b, d| {
-                                                    let pct = d.used_percent();
-                                                    let col = disk_usage_color(pct, cx);
-                                                    b.child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .min_w_0()
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_semibold()
-                                                                    .text_color(col)
-                                                                    .truncate()
-                                                                    .child(format!(
-                                                                        "Trống {}",
-                                                                        format_bytes(d.free_bytes)
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .text_xs()
-                                                                    .text_color(
-                                                                        cx.theme().muted_foreground,
-                                                                    )
-                                                                    .child(format!(
-                                                                        "Tổng {}",
-                                                                        format_bytes(d.total_bytes)
-                                                                    )),
-                                                            ),
-                                                    )
-                                                })
-                                        }))
-                                        .children((0..missing).map(|_| div().flex_1().min_w_0()))
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("Thư mục đang quét ({})", folders.len())),
-                            )
-                            .child(if folders.is_empty() {
-                                div()
-                                    .p_6()
-                                    .rounded_xl()
-                                    .bg(cx.theme().group_box)
-                                    .shadow_xs()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Chưa có thư mục nào. Bấm \"Chọn thư mục...\" để thêm ổ đĩa chứa game của bạn.")
-                                    .into_any_element()
-                            } else {
-                                // Clean 2-column compact Bento folder grid (no repeated drive bars!)
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .children(folders.chunks(2).map(|pair| {
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap_2()
-                                            .w_full()
-                                            .children(pair.iter().cloned().map(|folder| {
-                                                let id_toggle = folder.id.clone();
-                                                let id_del = folder.id.clone();
-                                                let path_open =
-                                                    folder.path.to_string_lossy().to_string();
-                                                let drive = Self::folder_drive_label(&folder.path);
-                                                let count = self.folder_game_count(&folder.path);
-                                                let exists = self
-                                                    .folder_exists
-                                                    .get(&folder.id)
-                                                    .copied()
-                                                    .unwrap_or(true);
-
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px_3()
-                                                    .py_2p5()
-                                                    .gap_2p5()
-                                                    .rounded_xl()
-                                                    .bg(cx.theme().group_box)
-                                                    .shadow_xs()
-                                                    .hover(|s| s.bg(cx.theme().list_hover))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap_2p5()
-                                                            .min_w_0()
-                                                            .flex_1()
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .w(px(30.))
-                                                                    .h(px(30.))
-                                                                    .flex_shrink_0()
-                                                                    .rounded_lg()
-                                                                    .bg(if exists {
-                                                                        cx.theme()
-                                                                            .primary
-                                                                            .opacity(0.14)
-                                                                    } else {
-                                                                        cx.theme()
-                                                                            .danger
-                                                                            .opacity(0.14)
-                                                                    })
-                                                                    .text_xs()
-                                                                    .font_bold()
-                                                                    .text_color(if exists {
-                                                                        cx.theme().primary
-                                                                    } else {
-                                                                        cx.theme().danger
-                                                                    })
-                                                                    .child(drive),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .min_w_0()
-                                                                    .flex_1()
-                                                                    .gap_0p5()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .flex_row()
-                                                                            .items_center()
-                                                                            .gap_1p5()
-                                                                            .min_w_0()
-                                                                            .child(
-                                                                                div()
-                                                                                    .text_sm()
-                                                                                    .font_semibold()
-                                                                                    .truncate()
-                                                                                    .child(
-                                                                                        folder.label,
-                                                                                    ),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex_shrink_0()
-                                                                                    .px_1p5()
-                                                                                    .py_0p5()
-                                                                                    .rounded_md()
-                                                                                    .bg(cx.theme().secondary)
-                                                                                    .text_xs()
-                                                                                    .text_color(cx.theme().muted_foreground)
-                                                                                    .child(format!(
-                                                                                        "{count} game"
-                                                                                    )),
-                                                                            ),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(if exists {
-                                                                                cx.theme()
-                                                                                    .muted_foreground
-                                                                            } else {
-                                                                                cx.theme().danger
-                                                                            })
-                                                                            .truncate()
-                                                                            .child(if exists {
-                                                                                folder
-                                                                                    .path
-                                                                                    .display()
-                                                                                    .to_string()
-                                                                            } else {
-                                                                                format!(
-                                                                                    "{} (Không tồn tại)",
-                                                                                    folder.path.display()
-                                                                                )
-                                                                            }),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .flex_shrink_0()
-                                                            .child(
-                                                                Switch::new(SharedString::from(
-                                                                    format!(
-                                                                        "sw-dir-{}",
-                                                                        folder.id
-                                                                    ),
-                                                                ))
-                                                                .small()
-                                                                .checked(folder.enabled)
-                                                                .on_change(cx.listener(
-                                                                    move |this, val, window, cx| {
-                                                                        this.toggle_scan_folder(
-                                                                            &id_toggle, *val,
-                                                                            window, cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                            )
-                                                            .child(
-                                                                // Cohesive Arc segmented tonal action pill tray
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_row()
-                                                                    .items_center()
-                                                                    .gap_0p5()
-                                                                    .p_0p5()
-                                                                    .rounded_lg()
-                                                                    .bg(cx.theme().secondary.opacity(0.85))
-                                                                    .child(
-                                                                        Button::new(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "open-dir-{}",
-                                                                                    folder.id
-                                                                                ),
-                                                                            ),
-                                                                        )
-                                                                        .ghost()
-                                                                        .xsmall()
-                                                                        .icon(IconName::FolderOpen)
-                                                                        .tooltip("Mở trong Explorer")
-                                                                        .on_click(cx.listener(
-                                                                            move |this,
-                                                                                  _,
-                                                                                  window,
-                                                                                  cx| {
-                                                                                this.open_target(
-                                                                                    &path_open,
-                                                                                    window, cx,
-                                                                                );
-                                                                            },
-                                                                        )),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .w(px(1.))
-                                                                            .h(px(14.))
-                                                                            .bg(cx
-                                                                                .theme()
-                                                                                .border
-                                                                                .opacity(0.55)),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .rounded_md()
-                                                                            .hover(|s| {
-                                                                                s.bg(cx
-                                                                                    .theme()
-                                                                                    .danger
-                                                                                    .opacity(0.14))
-                                                                            })
-                                                                            .child(
-                                                                                Button::new(
-                                                                                    SharedString::from(
-                                                                                        format!(
-                                                                                            "del-dir-{}",
-                                                                                            folder.id
-                                                                                        ),
-                                                                                    ),
-                                                                                )
-                                                                                .ghost()
-                                                                                .xsmall()
-                                                                                .icon(Icon::new(
-                                                                                    LucideIcon::Trash,
-                                                                                ))
-                                                                                .tooltip(
-                                                                                    "Gỡ thư mục khỏi danh sách quét",
-                                                                                )
-                                                                                .on_click(
-                                                                                    cx.listener(
-                                                                                        move |this,
-                                                                                              _,
-                                                                                              window,
-                                                                                              cx| {
-                                                                                            this.remove_scan_folder(
-                                                                                                &id_del,
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    ),
-                                                                                ),
-                                                                            ),
-                                                                    ),
-                                                            ),
-                                                    )
-                                            }))
-                                            .when(pair.len() == 1, |row| {
-                                                row.child(div().flex_1().min_w_0())
-                                            })
-                                    }))
-                                    .into_any_element()
-                            }),
-                    )
-            }),
             )
             .vertical_scrollbar(&self.folders_scroll)
             .into_any_element()
@@ -5384,6 +5952,275 @@ impl GameVaultApp {
         let sites = self.data.sites.clone();
         let test_res = self.site_test_result.clone();
         let is_editing = self.editing_site_id.is_some();
+        let drawer_open = self.sites_add_drawer_open || is_editing;
+        let hairline = themes::card_hairline_border(self.data.dark_mode);
+        let enabled_count = sites.iter().filter(|s| s.enabled).count();
+
+        let header = section_page_header(
+            IconName::Globe,
+            cx.theme().info,
+            "Trang nguồn",
+            format!(
+                "{} trang • {} đang bật • dùng để đối chiếu version mới",
+                sites.len(),
+                enabled_count
+            ),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Button::new("btn-export-sites-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ArrowUp)
+                        .label("Xuất JSON")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.export_sites_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-import-sites-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ArrowDown)
+                        .label("Nhập JSON")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.import_sites_dialog(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("btn-toggle-site-drawer")
+                        .when(drawer_open, |b| b.outline())
+                        .when(!drawer_open, |b| b.primary())
+                        .small()
+                        .icon(if drawer_open {
+                            IconName::Close
+                        } else {
+                            IconName::Plus
+                        })
+                        .label(if drawer_open {
+                            "Đóng biểu mẫu"
+                        } else {
+                            "Thêm trang nguồn"
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if drawer_open {
+                                this.sites_add_drawer_open = false;
+                                if this.editing_site_id.is_some() {
+                                    this.clear_site_form(window, cx);
+                                }
+                            } else {
+                                this.sites_add_drawer_open = true;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+
+        let list_el: AnyElement = if sites.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .p_8()
+                .rounded_xl()
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
+                .child(Icon::new(IconName::Globe).text_color(cx.theme().muted_foreground))
+                .child(div().text_sm().font_semibold().child("Chưa có trang web nguồn nào"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Bấm \"Thêm trang nguồn\" để thêm các trang tải game bạn thường dùng."),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .rounded_xl()
+                .overflow_hidden()
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(hairline)
+                .children(sites.into_iter().enumerate().map(|(idx, site)| {
+                    let id_toggle = site.id.clone();
+                    let id_edit = site.id.clone();
+                    let id_del = site.id.clone();
+                    let site_for_test = site.clone();
+                    let open_base = site.base_url.clone();
+                    let (avatar_bg, avatar_fg) = monogram_palette(&site.name);
+                    let initials = game_initials(&site.name);
+                    let clean_domain = site
+                        .base_url
+                        .trim()
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .trim_end_matches('/')
+                        .to_string();
+                    let is_editing_this = self.editing_site_id.as_deref() == Some(site.id.as_str());
+
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_3p5()
+                        .py_2p5()
+                        .when(idx > 0, |r| r.border_t_1().border_color(hairline))
+                        .when(is_editing_this, |r| r.bg(cx.theme().primary.opacity(0.08)))
+                        .hover(|s| s.bg(cx.theme().list_hover))
+                        .child(
+                            // High-contrast solid avatar
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(34.))
+                                .flex_shrink_0()
+                                .rounded_lg()
+                                .bg(avatar_bg)
+                                .shadow_xs()
+                                .text_xs()
+                                .font_bold()
+                                .text_color(avatar_fg)
+                                .when(!site.enabled, |a| a.opacity(0.5))
+                                .child(initials),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .flex_1()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .truncate()
+                                                .child(site.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .rounded_full()
+                                                .bg(cx.theme().info.opacity(0.14))
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(cx.theme().info)
+                                                .child(site.mode.label()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(clean_domain),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .child(
+                                    Switch::new(SharedString::from(format!("sw-site-{}", site.id)))
+                                        .small()
+                                        .checked(site.enabled)
+                                        .on_change(cx.listener(move |this, val, _, cx| {
+                                            this.toggle_site(&id_toggle, *val, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "test-site-{}",
+                                        site.id
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::Search)
+                                    .label("Test")
+                                    .tooltip("Chạy thử tìm kiếm trên nguồn này")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run_test_site(site_for_test.clone(), window, cx);
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "open-site-{}",
+                                        site.id
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(
+                                        Icon::new(IconName::ExternalLink)
+                                            .xsmall()
+                                            .text_color(cx.theme().foreground),
+                                    )
+                                    .tooltip("Mở trang web")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_target(&open_base, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "edit-site-{}",
+                                        site.id
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(
+                                        Icon::new(IconName::Settings2)
+                                            .xsmall()
+                                            .text_color(cx.theme().foreground),
+                                    )
+                                    .tooltip("Sửa cấu hình")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.sites_add_drawer_open = true;
+                                        this.load_site_into_form(&id_edit, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "del-site-{}",
+                                        site.id
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(
+                                        Icon::new(IconName::Close)
+                                            .xsmall()
+                                            .text_color(cx.theme().danger),
+                                    )
+                                    .tooltip("Xóa trang nguồn")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.delete_site(&id_del, window, cx);
+                                    })),
+                                ),
+                        )
+                }))
+                .into_any_element()
+        };
 
         div()
             .relative()
@@ -5396,12 +6233,19 @@ impl GameVaultApp {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.sites_scroll)
-                    .flex()
-                    .flex_col()
-                    .p_6()
-                    .gap_4()
+                    .p_5()
                     .child(
-                // Add / Edit Site Source card
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .w_full()
+                            .max_w(px(1160.))
+                            .mx_auto()
+                            .child(header)
+                            .child(list_el)
+                            .when(drawer_open, |el| {
+                                el.child(
                 div()
                     .flex()
                     .flex_col()
@@ -5735,8 +6579,9 @@ impl GameVaultApp {
                                             })),
                                     ),
                             ),
-                    ),
-            )
+                    )
+                                )
+                            })
             .when_some(test_res, |el, res| {
                 el.child(
                     div()
@@ -5809,311 +6654,76 @@ impl GameVaultApp {
                         }),
                 )
             })
-            .child(
-                // Configured sites list
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("Trang web nguồn ({})", sites.len())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        Button::new("btn-export-sites-tab")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::ArrowUp)
-                                            .label("Xuất JSON")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.export_sites_dialog(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("btn-import-sites-tab")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::ArrowDown)
-                                            .label("Nhập JSON")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.import_sites_dialog(window, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(if sites.is_empty() {
-                        div()
-                            .p_6()
-                            .rounded_xl()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Chưa có trang web nguồn nào. Hãy nhập URL các trang tải game bạn thường dùng ở biểu mẫu phía trên rồi bấm \"Test thử\" hoặc \"Thêm trang nguồn\".")
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .children(sites.into_iter().map(|site| {
-                                let id_toggle = site.id.clone();
-                                let id_edit = site.id.clone();
-                                let id_del = site.id.clone();
-                                let site_for_test = site.clone();
-                                let open_base = site.base_url.clone();
-                                let (avatar_bg, _) = monogram_palette(&site.name);
-                                let initials = game_initials(&site.name);
-                                let clean_domain = site
-                                    .base_url
-                                    .trim()
-                                    .trim_start_matches("https://")
-                                    .trim_start_matches("http://")
-                                    .trim_end_matches('/')
-                                    .to_string();
-
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .px_3p5()
-                                    .py_3()
-                                    .gap_3()
-                                    .rounded_xl()
-                                    .bg(cx.theme().group_box)
-                                    .shadow_xs()
-                                    .hover(|s| s.bg(cx.theme().list_hover))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_3()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .size(px(36.))
-                                                    .flex_shrink_0()
-                                                    .rounded_xl()
-                                                    .bg(avatar_bg.opacity(0.18))
-                                                    .text_xs()
-                                                    .font_bold()
-                                                    .text_color(avatar_bg)
-                                                    .child(initials),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .gap_0p5()
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .text_sm()
-                                                                    .font_semibold()
-                                                                    .truncate()
-                                                                    .child(site.name.clone()),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .px_2()
-                                                                    .py_0p5()
-                                                                    .rounded_full()
-                                                                    .bg(cx.theme().info.opacity(0.14))
-                                                                    .text_xs()
-                                                                    .font_medium()
-                                                                    .text_color(cx.theme().info)
-                                                                    .child(site.mode.label()),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(cx.theme().muted_foreground)
-                                                            .truncate()
-                                                            .child(clean_domain),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .flex_shrink_0()
-                                            .child(
-                                                Switch::new(SharedString::from(format!(
-                                                    "sw-site-{}",
-                                                    site.id
-                                                )))
-                                                .small()
-                                                .checked(site.enabled)
-                                                .on_change(cx.listener(
-                                                    move |this, val, _, cx| {
-                                                        this.toggle_site(&id_toggle, *val, cx);
-                                                    },
-                                                )),
-                                            )
-                                            .child(
-                                                // Soft tonal pill for Test action
-                                                div()
-                                                    .rounded_lg()
-                                                    .bg(cx.theme().primary.opacity(0.12))
-                                                    .hover(|s| {
-                                                        s.bg(cx.theme().primary.opacity(0.2))
-                                                    })
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "test-site-{}",
-                                                            site.id
-                                                        )))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(
-                                                            Icon::new(IconName::Search)
-                                                                .text_color(cx.theme().primary),
-                                                        )
-                                                        .label("Test")
-                                                        .tooltip("Chạy thử tìm kiếm trên nguồn này")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.run_test_site(
-                                                                    site_for_test.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    ),
-                                            )
-                                            .child(
-                                                // Cohesive Arc segmented tonal action pill tray
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_0p5()
-                                                    .p_0p5()
-                                                    .rounded_lg()
-                                                    .bg(cx.theme().secondary.opacity(0.85))
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "edit-site-{}",
-                                                            site.id
-                                                        )))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::Settings2)
-                                                        .tooltip("Sửa cấu hình")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.load_site_into_form(
-                                                                    &id_edit, window, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w(px(1.))
-                                                            .h(px(14.))
-                                                            .bg(cx
-                                                                .theme()
-                                                                .border
-                                                                .opacity(0.55)),
-                                                    )
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "open-site-{}",
-                                                            site.id
-                                                        )))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::ExternalLink)
-                                                        .tooltip("Mở trang web")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.open_target(
-                                                                    &open_base, window, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w(px(1.))
-                                                            .h(px(14.))
-                                                            .bg(cx
-                                                                .theme()
-                                                                .border
-                                                                .opacity(0.55)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .rounded_md()
-                                                            .hover(|s| {
-                                                                s.bg(cx
-                                                                    .theme()
-                                                                    .danger
-                                                                    .opacity(0.14))
-                                                            })
-                                                            .child(
-                                                                Button::new(SharedString::from(
-                                                                    format!("del-site-{}", site.id),
-                                                                ))
-                                                                .ghost()
-                                                                .xsmall()
-                                                                .icon(Icon::new(LucideIcon::Trash))
-                                                                .tooltip("Xóa trang nguồn")
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, window, cx| {
-                                                                        this.delete_site(
-                                                                            &id_del, window, cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                            ),
-                                                    ),
-                                            ),
-                                    )
-                            }))
-                            .into_any_element()
-                    }),
-            ),
+                    ),
             )
             .vertical_scrollbar(&self.sites_scroll)
             .into_any_element()
     }
+}
+
+/// Unified 56px PageHeader (same anatomy as Dashboard / Cleaner / Settings):
+/// tonal icon tile + bold title + muted subtitle on the left, trailing actions on the right.
+fn section_page_header(
+    icon: IconName,
+    accent: Hsla,
+    title: &'static str,
+    subtitle: String,
+    trailing: AnyElement,
+    cx: &Context<GameVaultApp>,
+) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .min_h(px(56.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .flex_shrink_0()
+                        .rounded_xl()
+                        .bg(accent.opacity(0.14))
+                        .text_color(accent)
+                        .child(Icon::new(icon).small()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(div().text_lg().font_bold().truncate().child(title))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child(trailing),
+        )
 }
 
 /// Renders a cinematic mini-banner thumbnail (`60x34` / `30x18`) for horizontal game rows and
@@ -6238,36 +6848,30 @@ fn collect_special_auto_badges(tags: &[String]) -> Vec<(&'static str, Hsla, Hsla
 fn render_quiet_row_status(
     id_prefix: &str,
     status: &UpdateStatus,
-    remote_ver: Option<&str>,
     cx: &Context<GameVaultApp>,
 ) -> AnyElement {
     match status {
-        UpdateStatus::UpdateAvailable => {
-            let label = remote_ver
-                .map(|v| format!("Mới • {}", compact_version_short(v)))
-                .unwrap_or_else(|| "Bản mới".to_string());
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .px_2()
-                .py_0p5()
-                .rounded_full()
-                .bg(cx.theme().warning.opacity(0.15))
-                .child(render_pulsing_dot(
-                    format!("pulse-{id_prefix}"),
-                    cx.theme().warning,
-                ))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().warning)
-                        .child(label),
-                )
-                .into_any_element()
-        }
+        UpdateStatus::UpdateAvailable => div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(cx.theme().warning.opacity(0.15))
+            .child(render_pulsing_dot(
+                format!("pulse-{id_prefix}"),
+                cx.theme().warning,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().warning)
+                    .child("Bản mới"),
+            )
+            .into_any_element(),
         UpdateStatus::Checking => div()
             .flex()
             .items_center()
@@ -6482,6 +7086,7 @@ pub fn build_game_context_menu(
     let id_ver = game.id.clone();
     let id_art = game.id.clone();
     let id_vh = game.id.clone();
+    let id_vh_tech = game.id.clone();
     let id_sync = game.id.clone();
     let id_fav = game.id.clone();
     let id_track = game.id.clone();
@@ -6503,6 +7108,7 @@ pub fn build_game_context_menu(
     let e3 = entity.clone();
     let e3b = entity.clone();
     let e3c = entity.clone();
+    let e3d = entity.clone();
     let e4 = entity.clone();
     let e5 = entity.clone();
     let e6 = entity.clone();
@@ -6552,6 +7158,15 @@ pub fn build_game_context_menu(
             .on_click(move |_, window, cx| {
                 e3c.update(cx, |this, cx| {
                     this.open_viethoa_for_game(id_vh.clone(), window, cx);
+                });
+            }),
+    )
+    .item(
+        PopupMenuItem::new("Quét công nghệ & Tự Việt hóa...")
+            .icon(IconName::Settings2)
+            .on_click(move |_, window, cx| {
+                e3d.update(cx, |this, cx| {
+                    this.open_viethoa_tech_for_game(id_vh_tech.clone(), window, cx);
                 });
             }),
     )
@@ -6619,7 +7234,7 @@ pub fn build_game_context_menu(
     .separator()
     .item(
         PopupMenuItem::new("Gỡ cài đặt sâu (Clean toàn bộ)...")
-            .icon(IconName::Delete)
+            .icon(IconName::TriangleAlert)
             .on_click(move |_, window, cx| {
                 e9a.update(cx, |this, cx| {
                     this.open_deep_uninstall(id_deep_uninstall.clone(), window, cx);
