@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use std::collections::HashMap;
 
-const STUDIO_MAX_W: f32 = 1240.;
+const STUDIO_MAX_W: f32 = 1280.;
 
 const ADVANCED_PROVIDERS: [AiProviderKind; 5] = [
     AiProviderKind::OllamaLocal,
@@ -36,16 +36,14 @@ const ADVANCED_PROVIDERS: [AiProviderKind; 5] = [
     AiProviderKind::GeminiApi,
 ];
 
-fn lab_card(cx: &Context<GameVaultApp>, dark: bool) -> gpui_kit::Div {
+fn lab_card(cx: &Context<GameVaultApp>, _dark: bool) -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
         .gap_3()
         .p_4()
-        .rounded_xl()
+        .rounded_2xl()
         .bg(cx.theme().group_box)
-        .border_1()
-        .border_color(card_hairline_border(dark))
         .shadow_xs()
 }
 
@@ -642,15 +640,9 @@ impl GameVaultApp {
                             .rounded_lg()
                             .cursor_pointer()
                             .bg(if is_sel {
-                                cx.theme().primary.opacity(0.12)
+                                crate::themes::accent_soft(cx.theme())
                             } else {
                                 cx.theme().secondary.opacity(0.0)
-                            })
-                            .border_1()
-                            .border_color(if is_sel {
-                                cx.theme().primary.opacity(0.5)
-                            } else {
-                                card_hairline_border(dark).opacity(0.0)
                             })
                             .hover(|s| s.bg(cx.theme().list_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1958,7 +1950,7 @@ impl GameVaultApp {
                             .icon(IconName::Play)
                             .loading(self.is_translating_files)
                             .disabled(selected_count == 0)
-                            .label("Dịch thử 20 câu đầu")
+                            .label("Dịch thử 20 câu")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.viethoa_studio_step = this.viethoa_studio_step.max(3);
                                 this.run_direct_translation_for_game(
@@ -1976,7 +1968,7 @@ impl GameVaultApp {
                             .icon(IconName::Replace)
                             .loading(self.is_translating_files)
                             .disabled(selected_count == 0)
-                            .label(format!("Dịch {selected_count} file đã chọn"))
+                            .label(format!("Dịch {selected_count} file"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.viethoa_studio_step = this.viethoa_studio_step.max(3);
                                 this.run_direct_translation_for_game(
@@ -1993,7 +1985,7 @@ impl GameVaultApp {
                             .small()
                             .icon(IconName::Copy)
                             .disabled(selected_count == 0)
-                            .label("Prompt Web Chat")
+                            .label("Prompt Web")
                             .tooltip("Xuất gói JSON để dán vào web ChatGPT / Claude / Gemini rồi dán kết quả ngược lại")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.generate_web_prompt_for_selected_file(
@@ -3186,7 +3178,7 @@ impl GameVaultApp {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .bg(cx.theme().background.opacity(0.45))
+                    .bg(gpui_kit::black().opacity(if dark { 0.52 } else { 0.28 }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.viethoa_ai_drawer_open = false;
                         cx.notify();
@@ -3203,10 +3195,8 @@ impl GameVaultApp {
                     .w(px(460.))
                     .flex()
                     .flex_col()
-                    .bg(cx.theme().background)
-                    .border_l_1()
-                    .border_color(card_hairline_border(dark))
-                    .shadow_lg()
+                    .bg(cx.theme().popover)
+                    .shadow_2xl()
                     .child(
                         div()
                             .flex()
@@ -3265,7 +3255,8 @@ impl GameVaultApp {
                                         Button::new("vh-ai-drawer-full")
                                             .ghost()
                                             .xsmall()
-                                            .icon(IconName::LayoutDashboard)
+                                            .icon(IconName::ExternalLink)
+                                            .label("Mở rộng")
                                             .tooltip("Mở toàn màn hình")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.viethoa_ai_drawer_open = false;
@@ -3842,20 +3833,14 @@ impl GameVaultApp {
             .gap_2p5()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded_xl()
             .cursor_pointer()
             .bg(if sel {
-                cx.theme().primary.opacity(0.10)
+                crate::themes::accent_soft(cx.theme())
             } else {
-                cx.theme().secondary.opacity(0.4)
+                crate::themes::surface_well(dark, cx.theme())
             })
-            .border_1()
-            .border_color(if sel {
-                cx.theme().primary.opacity(0.5)
-            } else {
-                card_hairline_border(dark)
-            })
-            .hover(|s| s.bg(cx.theme().list_hover))
+            .hover(|s| s.bg(cx.theme().secondary))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_viethoa_ai_provider(p, window, cx);
             }))

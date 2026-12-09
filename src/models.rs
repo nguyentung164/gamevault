@@ -12,6 +12,55 @@ pub enum ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum StudioAccent {
+    #[default]
+    Emerald,
+    Sapphire,
+    Gold,
+    Crimson,
+}
+
+impl StudioAccent {
+    pub const ALL: [Self; 4] = [Self::Emerald, Self::Sapphire, Self::Gold, Self::Crimson];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Emerald => "Emerald",
+            Self::Sapphire => "Sapphire",
+            Self::Gold => "Gold",
+            Self::Crimson => "Crimson",
+        }
+    }
+
+    pub fn swatch_hex(self) -> u32 {
+        match self {
+            Self::Emerald => 0x22d36b,
+            Self::Sapphire => 0x3b93ff,
+            Self::Gold => 0xf4b731,
+            Self::Crimson => 0xff4d57,
+        }
+    }
+
+    pub fn dark_primary_hex(self) -> (u32, u32) {
+        match self {
+            Self::Emerald => (0x22d36b, 0x04150a),
+            Self::Sapphire => (0x3b93ff, 0xffffff),
+            Self::Gold => (0xf4b731, 0x1a1102),
+            Self::Crimson => (0xff4d57, 0xffffff),
+        }
+    }
+
+    pub fn light_primary_hex(self) -> (u32, u32) {
+        match self {
+            Self::Emerald => (0x10a852, 0xffffff),
+            Self::Sapphire => (0x1d6fe8, 0xffffff),
+            Self::Gold => (0xb47409, 0xffffff),
+            Self::Crimson => (0xdc2626, 0xffffff),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum ThemePreset {
     #[default]
     DefaultDark,
@@ -62,8 +111,8 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::DefaultDark => "Arc Warm Tối",
-            Self::DefaultLight => "Arc Warm Sáng",
+            Self::DefaultDark => "Studio Obsidian",
+            Self::DefaultLight => "Studio Porcelain",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::MatchaNight => "Matcha Night",
@@ -87,6 +136,7 @@ impl ThemePreset {
     }
 
     /// Paired Light <-> Dark counterpart for the quick Sun/Moon toggle in Titlebar.
+    #[allow(dead_code)]
     pub fn toggled_counterpart(self) -> Self {
         match self {
             Self::DefaultDark => Self::DefaultLight,
@@ -103,10 +153,13 @@ impl ThemePreset {
     }
 }
 
-/// Curated compact "business-cool" sans-serif UI fonts (all verified full Vietnamese diacritics on Windows).
+/// Curated UI sans-serif fonts (Plus Jakarta Sans & Inter bundled offline from FM27 Studio,
+/// plus Windows system fonts — all verified 100% Vietnamese diacritics).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum UiFont {
     #[default]
+    PlusJakartaSans,
+    Inter,
     #[serde(alias = "SegoeVariable")]
     System,
     Calibri,
@@ -118,7 +171,9 @@ pub enum UiFont {
 }
 
 impl UiFont {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
+        Self::PlusJakartaSans,
+        Self::Inter,
         Self::System,
         Self::Calibri,
         Self::BahnschriftCompact,
@@ -129,6 +184,8 @@ impl UiFont {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::PlusJakartaSans => "Plus Jakarta Sans",
+            Self::Inter => "Inter",
             Self::System => "Segoe UI",
             Self::Calibri => "Calibri",
             Self::BahnschriftCompact => "Bahnschrift Compact",
@@ -140,7 +197,9 @@ impl UiFont {
 
     pub fn style_tag(self) -> &'static str {
         match self {
-            Self::System => "Mặc định",
+            Self::PlusJakartaSans => "FM27 Studio",
+            Self::Inter => "Hiện đại",
+            Self::System => "Windows",
             Self::Calibri => "Gọn nhẹ",
             Self::BahnschriftCompact => "Siêu gọn DIN",
             Self::Bahnschrift => "Kỹ thuật DIN",
@@ -152,6 +211,8 @@ impl UiFont {
     /// Exact font family name passed to GPUI text system.
     pub fn family_name(self) -> &'static str {
         match self {
+            Self::PlusJakartaSans => "Plus Jakarta Sans",
+            Self::Inter => "Inter",
             Self::System => "Segoe UI",
             Self::Calibri => "Calibri",
             Self::BahnschriftCompact => "Bahnschrift SemiCondensed",
@@ -992,6 +1053,8 @@ pub struct AppData {
     #[serde(default)]
     pub theme_preset: ThemePreset,
     #[serde(default)]
+    pub studio_accent: StudioAccent,
+    #[serde(default)]
     pub ui_font: UiFont,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size_px: f32,
@@ -1046,7 +1109,8 @@ impl Default for AppData {
             sort_dir: SortDirection::Asc,
             view_mode: ViewMode::List,
             theme_preset: ThemePreset::DefaultDark,
-            ui_font: UiFont::System,
+            studio_accent: StudioAccent::Emerald,
+            ui_font: UiFont::default(),
             ui_font_size_px: UI_FONT_SIZE_DEFAULT,
             inspector_width_px: None,
             host_prefs: HostPreferences::default(),

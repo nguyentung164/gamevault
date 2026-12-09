@@ -1,10 +1,13 @@
 use crate::analytics;
 use crate::models::{
-    GameEntry, PlayStatus, SiteMode, SortBy, SortDirection, TableColumn, UpdateStatus, ViewMode,
-    format_bytes, format_playtime,
+    GameEntry, PlayStatus, SiteMode, SortBy, SortDirection, StudioAccent, TableColumn,
+    UpdateStatus, ViewMode, format_bytes, format_playtime,
 };
 use crate::themes;
-use crate::ui::{ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, StatusFilter, UpdatesSubTab};
+use crate::ui::{
+    ActiveTab, AppUpdateUiState, DriveGroup, GameVaultApp, SettingsSection, StatusFilter,
+    UpdatesSubTab,
+};
 use crate::ui_inspector_tabs::{DragTableColumn, DragTableColumnGhost};
 use chrono::Local;
 use gpui_kit::component::{
@@ -30,17 +33,18 @@ use gpui_kit::{
 use std::time::Duration;
 
 impl GameVaultApp {
-    /// Custom seamless Arc Warm TitleBar.
-    /// IMPORTANT: Only the empty center spacer carries `WindowControlArea::Drag` so that on
-    /// Windows `WM_NCHITTEST` returns `HTCLIENT` for all interactive left/right buttons instead
-    /// of `HTCAPTION` swallowing clicks!
+    /// Unified Slim 40px FM27 Studio Stage TitleBar (lives over the main canvas).
+    /// Left: active view breadcrumb (+ selected game). Center: native drag region.
+    /// Right: compact tonal actions, Palette Theme/Accent popover trigger, and soft pill window controls.
     pub fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let vw: f32 = window.viewport_size().width.into();
+        let dark = self.data.dark_mode;
         let compact_sidebar = self.is_sidebar_compact(window);
-        let narrow = vw < 920.0;
+        let narrow = vw < 960.0;
         let in_library = matches!(self.active_tab, ActiveTab::Library | ActiveTab::Updates);
         let is_maximized = window.is_maximized();
         let watch_active = self.data.auto_watch_folders && self.folder_watcher.is_some();
+        let updates_count = self.count_updates();
 
         let watch_tooltip = {
             let mut parts = Vec::new();
@@ -57,6 +61,25 @@ impl GameVaultApp {
                 ));
             }
             parts.join(" • ")
+        };
+
+        let active_title = match self.active_tab {
+            ActiveTab::Dashboard => "Tổng quan",
+            ActiveTab::Library if self.favorites_only => "Yêu thích",
+            ActiveTab::Library => "Tất cả game",
+            ActiveTab::Updates => "Có bản mới",
+            ActiveTab::History => "Bảng tin web",
+            ActiveTab::VietHoa => "Việt hóa Studio",
+            ActiveTab::Cleaner => "Dọn rác & Trùng lặp",
+            ActiveTab::Folders => "Thư mục quét",
+            ActiveTab::Sites => "Trang nguồn",
+            ActiveTab::Settings => "Cài đặt",
+        };
+        let breadcrumb_detail: Option<String> = if in_library {
+            self.selected_game()
+                .map(|g| g.display_name().to_string())
+        } else {
+            None
         };
 
         let check_label = if let Some((done, total, _)) = &self.check_progress {
@@ -86,6 +109,15 @@ impl GameVaultApp {
             _ => None,
         };
 
+        let elevated = cx.theme().secondary;
+        let elevated_hover = themes::surface_elevated_hover(dark, cx.theme());
+        let row_hover = themes::surface_row_hover(dark);
+        let accent = cx.theme().primary;
+        let accent_soft = themes::accent_soft(cx.theme());
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+
+        // Soft rounded 28x28 pill window controls (exact FM27 Studio Windows chrome)
         let win_ctrl = |id: &'static str,
                         icon: IconName,
                         area: WindowControlArea,
@@ -93,252 +125,245 @@ impl GameVaultApp {
             let hover_bg = if is_close {
                 cx.theme().danger
             } else {
-                cx.theme().secondary_hover
+                elevated
             };
             let hover_fg = if is_close {
                 cx.theme().danger_foreground
             } else {
-                cx.theme().foreground
+                fg
             };
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(40.))
-                .h_full()
+                .size(px(28.))
+                .rounded_lg()
                 .flex_shrink_0()
-                .text_color(cx.theme().muted_foreground)
+                .cursor_pointer()
+                .text_color(muted)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .window_control_area(area)
-                .child(Icon::new(icon).small())
+                .child(Icon::new(icon).xsmall())
         };
 
         div()
-            .id("arc-custom-titlebar")
+            .id("studio-stage-titlebar")
             .flex()
             .flex_row()
             .items_center()
+            .justify_between()
             .w_full()
-            .h(px(42.))
+            .h(px(40.))
             .flex_shrink_0()
-            .pl_2p5()
-            .bg(cx.theme().sidebar)
+            .pl_3()
+            .pr_0()
+            .gap_2()
+            .bg(cx.theme().background)
             .child(
-                // Left interactive cluster (OUTSIDE Drag region -> 100% clickable!)
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        Button::new("tb-toggle-sidebar")
-                            .ghost()
-                            .xsmall()
-                            .icon(if compact_sidebar {
-                                IconName::PanelLeftOpen
-                            } else {
-                                IconName::PanelLeftClose
-                            })
-                            .tooltip(if compact_sidebar {
-                                "Mở rộng thanh bên"
-                            } else {
-                                "Thu gọn thanh bên"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.))
-                            .rounded_md()
-                            .shadow_xs()
-                            .bg(linear_gradient(
-                                135.,
-                                linear_color_stop(cx.theme().primary, 0.0),
-                                linear_color_stop(
-                                    cx.theme().primary.blend(cx.theme().warning.opacity(0.35)),
-                                    1.0,
-                                ),
-                            ))
-                            .text_color(cx.theme().primary_foreground)
-                            .text_xs()
-                            .font_bold()
-                            .child("G"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_bold()
-                            .child("GameVault"),
-                    )
-                    .when(watch_active && !narrow, |el| {
-                        el.child(
-                            div()
-                                .id("tb-watch-pill")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .h(px(18.))
-                                .px_1p5()
-                                .rounded_full()
-                                .bg(cx.theme().success.opacity(0.12))
-                                .text_xs()
-                                .font_medium()
-                                .text_color(cx.theme().success)
-                                .cursor_pointer()
-                                .tooltip({
-                                    let t = watch_tooltip.clone();
-                                    move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(t.clone())
-                                            .build(window, cx)
-                                    }
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_tab = ActiveTab::Settings;
-                                    cx.notify();
-                                }))
-                                .child(div().size(px(6.)).rounded_full().bg(cx.theme().success))
-                                .child("Watch"),
-                        )
-                    })
-                    .when_some(app_update_pill, |el, (label, is_busy)| {
-                        el.child(
-                            div()
-                                .id("tb-app-update-pill")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .h(px(24.))
-                                .px_2()
-                                .rounded_full()
-                                .bg(cx.theme().success.opacity(0.18))
-                                .border_1()
-                                .border_color(cx.theme().success.opacity(0.45))
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().success)
-                                .cursor_pointer()
-                                .hover(|s| {
-                                    s.bg(cx.theme().success)
-                                        .text_color(cx.theme().primary_foreground)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_app_update_modal(window, cx);
-                                }))
-                                .child(if is_busy {
-                                    Spinner::new()
-                                        .xsmall()
-                                        .color(cx.theme().success)
-                                        .into_any_element()
-                                } else {
-                                    Icon::new(IconName::ArrowDown).xsmall().into_any_element()
-                                })
-                                .child(label),
-                        )
-                    }),
-            )
-            .child(
-                // Left drag handle (native Windows Aero Snap & double-click max)
-                div()
-                    .id("tb-drag-spacer")
-                    .flex_1()
-                    .h_full()
-                    .min_w(px(16.))
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(
-                // Centered Raycast-style Command Palette trigger (Ctrl+K)
-                div()
-                    .id("tb-cmd-pill")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .h(px(28.))
-                    .when(!narrow, |el| el.w(px(260.)))
-                    .px_2p5()
-                    .rounded_lg()
-                    .bg(cx.theme().background.opacity(0.65))
-                    .border_1()
-                    .border_color(themes::card_hairline_border(self.data.dark_mode))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().list_hover))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_command_palette(window, cx);
-                    }))
-                    .child(
-                        Icon::new(IconName::Search)
-                            .xsmall()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .when(!narrow, |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Tìm game, lệnh, cài đặt..."),
-                        )
-                        .child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_md()
-                                .bg(cx.theme().secondary.opacity(0.85))
-                                .text_xs()
-                                .font_medium()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Ctrl+K"),
-                        )
-                    }),
-            )
-            .child(
-                // Right drag handle
-                div()
-                    .id("tb-drag-spacer-right")
-                    .flex_1()
-                    .h_full()
-                    .min_w(px(16.))
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(
-                // Right interactive actions cluster
+                // Left: sidebar toggle + breadcrumb (exact FM27 Studio top-left title)
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .pr_2()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .child(
+                        div()
+                            .id("tb-toggle-sidebar")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .rounded_lg()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(muted)
+                            .hover(move |s| s.bg(row_hover).text_color(fg))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(if compact_sidebar {
+                                    "Mở rộng thanh bên"
+                                } else {
+                                    "Thu gọn thanh bên"
+                                })
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_sidebar(window, cx);
+                            }))
+                            .child(
+                                Icon::new(if compact_sidebar {
+                                    IconName::PanelLeftOpen
+                                } else {
+                                    IconName::PanelLeftClose
+                                })
+                                .xsmall(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(fg)
+                            .flex_shrink_0()
+                            .child(active_title),
+                    )
+                    .when_some(breadcrumb_detail.filter(|_| !narrow), |el, detail| {
+                        el.child(
+                            Icon::new(IconName::ChevronRight)
+                                .xsmall()
+                                .text_color(themes::muted_ink(cx.theme())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(muted)
+                                .truncate()
+                                .max_w(px(220.))
+                                .child(detail),
+                        )
+                    }),
+            )
+            .child(
+                // Center native drag zone (Windows Aero Snap + double-click maximize)
+                div()
+                    .id("tb-drag-spacer")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(20.))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                // Right Toolbar + Soft Pill Window Controls
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h_full()
                     .flex_shrink_0()
-                    // 1. Sync actions: [Quét (outline)] [Check mới (tonal accent)]
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .h(px(28.))
-                            .gap_1p5()
+                            .gap_1()
+                            .pr_2()
+                            // Watch status pill (compact tonal)
+                            .when(watch_active && !narrow, |el| {
+                                el.child(
+                                    div()
+                                        .id("tb-watch-pill")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .h(px(26.))
+                                        .px_2()
+                                        .rounded_lg()
+                                        .bg(cx.theme().success.opacity(0.13))
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(cx.theme().success)
+                                        .cursor_pointer()
+                                        .tooltip({
+                                            let t = watch_tooltip.clone();
+                                            move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    t.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_tab = ActiveTab::Settings;
+                                            this.settings_section = SettingsSection::Scanning;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .bg(cx.theme().success),
+                                        )
+                                        .child("Watch"),
+                                )
+                            })
+                            // In-app self-update pill
+                            .when_some(app_update_pill, |el, (label, is_busy)| {
+                                el.child(
+                                    div()
+                                        .id("tb-app-update-pill")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .h(px(28.))
+                                        .px_2p5()
+                                        .rounded_lg()
+                                        .bg(accent_soft)
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(accent)
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(cx.theme().primary)
+                                                .text_color(cx.theme().primary_foreground)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_app_update_modal(window, cx);
+                                        }))
+                                        .child(if is_busy {
+                                            Spinner::new()
+                                                .xsmall()
+                                                .color(accent)
+                                                .into_any_element()
+                                        } else {
+                                            Icon::new(IconName::ArrowDown)
+                                                .xsmall()
+                                                .into_any_element()
+                                        })
+                                        .child(label),
+                                )
+                            })
+                            // Primary Tonal Action: Quét ổ đĩa (twin of FM27 Studio's "Đọc màn hình FM27")
                             .child(
-                                Button::new("tb-scan-all")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .loading(self.is_scanning)
-                                    .tooltip("Quét ổ đĩa (F5)")
-                                    .when(!narrow, |b| b.label("Quét"))
+                                div()
+                                    .id("tb-scan-all")
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .h(px(28.))
+                                    .px_2p5()
+                                    .rounded_lg()
+                                    .bg(elevated)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(elevated_hover))
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Quét lại tất cả ổ đĩa game (F5)",
+                                        )
+                                        .build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.run_scan(window, cx);
-                                    })),
+                                    }))
+                                    .child(if self.is_scanning {
+                                        Spinner::new().xsmall().color(accent).into_any_element()
+                                    } else {
+                                        Icon::new(IconName::RefreshCw)
+                                            .xsmall()
+                                            .text_color(accent)
+                                            .into_any_element()
+                                    })
+                                    .when(!narrow, |el| el.child("Quét ổ đĩa")),
                             )
+                            // Secondary Action: Check bản mới (twin of FM27 Studio's "Ghi hàng loạt")
                             .child(
                                 div()
                                     .id("tb-check-all")
@@ -346,137 +371,425 @@ impl GameVaultApp {
                                     .flex_row()
                                     .items_center()
                                     .gap_1p5()
-                                    .h(px(24.))
+                                    .h(px(28.))
                                     .px_2p5()
-                                    .rounded_md()
-                                    .bg(cx.theme().primary.opacity(0.14))
+                                    .rounded_lg()
                                     .text_xs()
                                     .font_semibold()
-                                    .text_color(cx.theme().primary)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(cx.theme().primary.opacity(0.24)))
+                                    .when(self.is_checking_all || updates_count > 0, |el| {
+                                        el.bg(accent_soft)
+                                            .text_color(accent)
+                                            .hover(|s| s.bg(cx.theme().primary.opacity(0.22)))
+                                    })
+                                    .when(!self.is_checking_all && updates_count == 0, |el| {
+                                        el.text_color(muted)
+                                            .hover(move |s| s.bg(row_hover).text_color(fg))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Kiểm tra cập nhật toàn bộ thư viện (Ctrl+U)",
+                                        )
+                                        .build(window, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.check_all_games(window, cx);
                                     }))
                                     .child(if self.is_checking_all {
-                                        Spinner::new()
-                                            .xsmall()
-                                            .color(cx.theme().primary)
-                                            .into_any_element()
+                                        Spinner::new().xsmall().color(accent).into_any_element()
                                     } else {
                                         Icon::new(IconName::Globe).xsmall().into_any_element()
                                     })
                                     .child(check_label),
+                            )
+                            // Inspector toggle (Library / Updates only)
+                            .when(in_library, |el| {
+                                let open = self.inspector_open;
+                                el.child(
+                                    div()
+                                        .id("tb-toggle-inspector")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .when(open, |b| b.bg(accent_soft).text_color(accent))
+                                        .when(!open, |b| {
+                                            b.text_color(muted)
+                                                .hover(move |s| s.bg(row_hover).text_color(fg))
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(if open {
+                                                "Ẩn bảng chi tiết game"
+                                            } else {
+                                                "Hiện bảng chi tiết game"
+                                            })
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_inspector(cx);
+                                        }))
+                                        .child(
+                                            Icon::new(if open {
+                                                IconName::PanelRightClose
+                                            } else {
+                                                IconName::PanelRightOpen
+                                            })
+                                            .xsmall(),
+                                        ),
+                                )
+                            })
+                            // System Tray quick hide
+                            .when(self.tray_controller.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id("tb-hide-tray")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .text_color(muted)
+                                        .hover(move |s| s.bg(row_hover).text_color(fg))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Thu gọn xuống khay hệ thống",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.hide_to_tray_now(window, cx);
+                                        }))
+                                        .child(Icon::new(IconName::ArrowDown).xsmall()),
+                                )
+                            })
+                            // FM27 Studio Theme & Accent Popover Button (Palette)
+                            .child(
+                                div()
+                                    .id("tb-theme-menu")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.))
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .when(self.theme_menu_open, |b| {
+                                        b.bg(accent_soft).text_color(accent)
+                                    })
+                                    .when(!self.theme_menu_open, |b| {
+                                        b.text_color(muted)
+                                            .hover(move |s| s.bg(row_hover).text_color(fg))
+                                    })
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Giao diện & Màu nhấn Studio",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.theme_menu_open = !this.theme_menu_open;
+                                        cx.notify();
+                                    }))
+                                    .child(Icon::new(IconName::Palette).xsmall()),
                             ),
                     )
-                    // 3. Utility Icon Pill Tray: [Theme | Inspector] (28px, rounded-lg)
+                    // Soft Rounded Pill Window Controls (exact FM27 Studio spacing)
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .h(px(28.))
-                            .p_0p5()
-                            .gap_0p5()
-                            .rounded_lg()
-                            .bg(cx.theme().group_box)
-                            .shadow_xs()
-                            .child(
-                                Button::new("tb-toggle-theme")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(if self.data.dark_mode {
-                                        IconName::Sun
-                                    } else {
-                                        IconName::Moon
-                                    })
-                                    .tooltip(if self.data.dark_mode {
-                                        "Chuyển giao diện Sáng (Arc Warm)"
-                                    } else {
-                                        "Chuyển giao diện Tối (Arc Warm Dark)"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_theme(window, cx);
-                                    })),
-                            )
-                            .when(in_library, |el| {
-                                el.child(
-                                    div()
-                                        .w(px(1.))
-                                        .h(px(14.))
-                                        .bg(cx.theme().border.opacity(0.5)),
-                                )
-                                .child(
-                                    Button::new("tb-toggle-inspector")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(if self.inspector_open {
-                                            IconName::PanelRightClose
-                                        } else {
-                                            IconName::PanelRightOpen
-                                        })
-                                        .tooltip(if self.inspector_open {
-                                            "Ẩn bảng chi tiết"
-                                        } else {
-                                            "Hiện bảng chi tiết"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_inspector(cx);
-                                        })),
-                                )
-                            })
-                            .when(self.tray_controller.is_some(), |el| {
-                                el.child(
-                                    div()
-                                        .w(px(1.))
-                                        .h(px(14.))
-                                        .bg(cx.theme().border.opacity(0.5)),
-                                )
-                                .child(
-                                    Button::new("tb-hide-tray")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::ArrowDown)
-                                        .tooltip("Thu gọn xuống khay hệ thống (System Tray)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.hide_to_tray_now(window, cx);
-                                        })),
-                                )
-                            }),
+                            .gap_1()
+                            .pl_1()
+                            .pr_2()
+                            .h_full()
+                            .flex_shrink_0()
+                            .child(win_ctrl(
+                                "win-ctrl-min",
+                                IconName::WindowMinimize,
+                                WindowControlArea::Min,
+                                false,
+                            ))
+                            .child(win_ctrl(
+                                "win-ctrl-max",
+                                if is_maximized {
+                                    IconName::WindowRestore
+                                } else {
+                                    IconName::WindowMaximize
+                                },
+                                WindowControlArea::Max,
+                                false,
+                            ))
+                            .child(win_ctrl(
+                                "win-ctrl-close",
+                                IconName::WindowClose,
+                                WindowControlArea::Close,
+                                true,
+                            )),
                     ),
             )
-            .child(
-                // Native Windows Minimize / Maximize-Restore / Close controls
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(win_ctrl(
-                        "win-ctrl-min",
-                        IconName::WindowMinimize,
-                        WindowControlArea::Min,
-                        false,
-                    ))
-                    .child(win_ctrl(
-                        "win-ctrl-max",
-                        if is_maximized {
-                            IconName::WindowRestore
-                        } else {
-                            IconName::WindowMaximize
-                        },
-                        WindowControlArea::Max,
-                        false,
-                    ))
-                    .child(win_ctrl(
-                        "win-ctrl-close",
-                        IconName::WindowClose,
-                        WindowControlArea::Close,
-                        true,
-                    )),
-            )
             .into_any_element()
+    }
+
+    /// Floating FM27 Studio Theme & Accent Popover anchored below the TitleBar Palette icon.
+    pub fn render_theme_popover(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.theme_menu_open {
+            return None;
+        }
+        let dark = self.data.dark_mode;
+        let well = themes::surface_well(dark, cx.theme());
+        let card = cx.theme().group_box;
+        let elevated = cx.theme().secondary;
+        let row_hover = themes::surface_row_hover(dark);
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let muted_ink = themes::muted_ink(cx.theme());
+        let active_accent = self.data.studio_accent;
+        let is_studio_theme = matches!(
+            self.data.theme_preset,
+            crate::models::ThemePreset::DefaultDark | crate::models::ThemePreset::DefaultLight
+        );
+
+        Some(
+            div()
+                .id("studio-theme-popover-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.theme_menu_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("studio-theme-popover-panel")
+                        .occlude()
+                        .absolute()
+                        .top(px(44.))
+                        .right(px(108.))
+                        .w(px(236.))
+                        .p_3()
+                        .rounded_2xl()
+                        .bg(cx.theme().popover)
+                        .shadow_2xl()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        // 1. Appearance Mode (Tối / Sáng)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(muted_ink)
+                                        .child("CHẾ ĐỘ HIỂN THỊ"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_1()
+                                        .p_1()
+                                        .rounded_xl()
+                                        .bg(well)
+                                        .child(
+                                            div()
+                                                .id("pop-mode-dark")
+                                                .flex_1()
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_1p5()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .cursor_pointer()
+                                                .when(dark, |b| {
+                                                    b.bg(card).text_color(fg).shadow_xs()
+                                                })
+                                                .when(!dark, |b| {
+                                                    b.text_color(muted)
+                                                        .hover(move |s| s.text_color(fg))
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_studio_dark_mode_ui(true, window, cx);
+                                                    this.theme_menu_open = false;
+                                                    cx.notify();
+                                                }))
+                                                .child(Icon::new(IconName::Moon).xsmall())
+                                                .child("Tối"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("pop-mode-light")
+                                                .flex_1()
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_1p5()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .cursor_pointer()
+                                                .when(!dark, |b| {
+                                                    b.bg(card).text_color(fg).shadow_xs()
+                                                })
+                                                .when(dark, |b| {
+                                                    b.text_color(muted)
+                                                        .hover(move |s| s.text_color(fg))
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_studio_dark_mode_ui(false, window, cx);
+                                                    this.theme_menu_open = false;
+                                                    cx.notify();
+                                                }))
+                                                .child(Icon::new(IconName::Sun).xsmall())
+                                                .child("Sáng"),
+                                        ),
+                                ),
+                        )
+                        // 2. Studio Accent Swatches (2x2 grid: Emerald / Sapphire / Gold / Crimson)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(muted_ink)
+                                        .child("MÀU NHẤN STUDIO"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .children(StudioAccent::ALL.chunks(2).enumerate().map(
+                                            |(r_idx, pair)| {
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap_1p5()
+                                                    .w_full()
+                                                    .children(pair.iter().copied().enumerate().map(
+                                                        |(c_idx, acc)| {
+                                                            let selected = is_studio_theme
+                                                                && active_accent == acc;
+                                                            let swatch =
+                                                                themes::studio_accent_swatch(acc);
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "pop-accent-{r_idx}-{c_idx}"
+                                                                )))
+                                                                .flex_1()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .px_2p5()
+                                                                .py_1p5()
+                                                                .rounded_lg()
+                                                                .cursor_pointer()
+                                                                .text_xs()
+                                                                .when(selected, |b| {
+                                                                    b.bg(elevated)
+                                                                        .text_color(fg)
+                                                                        .font_semibold()
+                                                                })
+                                                                .when(!selected, |b| {
+                                                                    b.text_color(muted).hover(
+                                                                        move |s| {
+                                                                            s.bg(row_hover)
+                                                                                .text_color(fg)
+                                                                        },
+                                                                    )
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.apply_studio_accent_ui(
+                                                                            acc, window, cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .size(px(15.))
+                                                                        .rounded_full()
+                                                                        .flex_shrink_0()
+                                                                        .bg(swatch)
+                                                                        .when(selected, |d| {
+                                                                            d.child(
+                                                                                div()
+                                                                                    .size(px(5.5))
+                                                                                    .rounded_full()
+                                                                                    .bg(hsla(
+                                                                                        0., 0., 0.06,
+                                                                                        0.92,
+                                                                                    )),
+                                                                            )
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .truncate()
+                                                                        .child(acc.label()),
+                                                                )
+                                                        },
+                                                    ))
+                                            },
+                                        )),
+                                ),
+                        )
+                        // 3. Link to full 10 themes + font settings
+                        .child(
+                            div()
+                                .id("pop-all-themes")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_lg()
+                                .bg(well)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(elevated).text_color(fg))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.theme_menu_open = false;
+                                    this.active_tab = ActiveTab::Settings;
+                                    this.settings_section = SettingsSection::Appearance;
+                                    cx.notify();
+                                }))
+                                .child("10 chủ đề & Font chữ")
+                                .child(Icon::new(IconName::ChevronRight).xsmall()),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Central sidebar navigation handler (shared by the expanded sidebar and the compact rail).
@@ -505,6 +818,7 @@ impl GameVaultApp {
 
     pub fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let compact = self.is_sidebar_compact(window);
+        let dark = self.data.dark_mode;
         let total_games = self.data.games.len();
         let total_size = self.total_library_size();
         let updates_count = self.count_updates();
@@ -532,8 +846,18 @@ impl GameVaultApp {
             self.active_tab == tab && !(tab == ActiveTab::Library && self.favorites_only)
         };
 
+        let well = themes::surface_well(dark, cx.theme());
+        let elevated = cx.theme().secondary;
+        let elevated_hover = themes::surface_elevated_hover(dark, cx.theme());
+        let row_hover = themes::surface_row_hover(dark);
+        let accent = cx.theme().primary;
+        let accent_soft = themes::accent_soft(cx.theme());
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let muted_ink = themes::muted_ink(cx.theme());
+
         if compact {
-            // Compact rail — SAME order as the expanded sidebar (Tổng quan is #1).
+            // Compact rail (56px, full-height FM27 Studio tonal sidebar)
             let rail_item = |id: &'static str,
                              tooltip_text: String,
                              icon: IconName,
@@ -541,10 +865,6 @@ impl GameVaultApp {
                              icon_color: Option<Hsla>,
                              dot_warning: bool,
                              cx: &mut Context<Self>| {
-                let primary = cx.theme().primary;
-                let fg = cx.theme().foreground;
-                let muted = cx.theme().muted_foreground;
-                let hover_bg = cx.theme().list_hover;
                 div()
                     .id(id)
                     .relative()
@@ -555,26 +875,14 @@ impl GameVaultApp {
                     .flex_shrink_0()
                     .rounded_lg()
                     .cursor_pointer()
-                    .when(active, |el| el.bg(primary.opacity(0.14)))
-                    .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .when(active, |el| el.bg(elevated))
+                    .when(!active, |el| el.hover(move |s| s.bg(row_hover)))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
                             .build(window, cx)
                     })
-                    .when(active, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left(px(-6.))
-                                .top_0()
-                                .bottom_0()
-                                .flex()
-                                .items_center()
-                                .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(primary)),
-                        )
-                    })
                     .child(Icon::new(icon).small().text_color(if active {
-                        primary
+                        accent
                     } else {
                         icon_color.unwrap_or(muted)
                     }))
@@ -582,22 +890,14 @@ impl GameVaultApp {
                         el.child(
                             div()
                                 .absolute()
-                                .top(px(4.))
-                                .right(px(4.))
+                                .top(px(5.))
+                                .right(px(5.))
                                 .size(px(7.))
                                 .rounded_full()
                                 .bg(cx.theme().warning),
                         )
                     })
                     .when(!active, |el| el.text_color(fg))
-            };
-
-            let rail_sep = |cx: &mut Context<Self>| {
-                div()
-                    .w(px(24.))
-                    .h(px(1.))
-                    .my_1()
-                    .bg(cx.theme().border.opacity(0.6))
             };
 
             return div()
@@ -608,9 +908,50 @@ impl GameVaultApp {
                 .h_full()
                 .flex_shrink_0()
                 .bg(cx.theme().sidebar)
-                .py_3()
+                .pb_3()
                 .px_1p5()
                 .gap_1()
+                .child(
+                    // Brand header top-left (40px, matches FM27 Studio titlebar height)
+                    div()
+                        .id("rail-brand-toggle")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .h(px(40.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("GameVault — Mở rộng thanh bên")
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sidebar(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .size(px(12.))
+                                .rounded(px(4.))
+                                .bg(accent),
+                        ),
+                )
+                .child(
+                    rail_item(
+                        "rail-spotlight",
+                        "Tìm nhanh (Ctrl+K)".to_string(),
+                        IconName::Search,
+                        false,
+                        None,
+                        false,
+                        cx,
+                    )
+                    .bg(well)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_command_palette(window, cx);
+                    })),
+                )
+                .child(div().h(px(4.)))
                 .child(
                     rail_item(
                         "rail-dashboard",
@@ -639,34 +980,18 @@ impl GameVaultApp {
                         this.sidebar_navigate(ActiveTab::Library, window, cx);
                     })),
                 )
-                .when(updates_count > 0, |el| {
-                    el.child(
-                        rail_item(
-                            "rail-updates",
-                            format!("Có bản mới ({updates_count})"),
-                            IconName::ArrowDown,
-                            is_tab_active(ActiveTab::Updates),
-                            None,
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Updates, window, cx);
-                        })),
-                    )
-                })
                 .child(
                     rail_item(
-                        "rail-viethoa",
-                        "Việt hóa".to_string(),
-                        IconName::BookOpen,
-                        is_tab_active(ActiveTab::VietHoa),
+                        "rail-updates",
+                        format!("Có bản mới ({updates_count})"),
+                        IconName::ArrowDown,
+                        is_tab_active(ActiveTab::Updates),
                         None,
-                        false,
+                        updates_count > 0,
                         cx,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
+                        this.sidebar_navigate(ActiveTab::Updates, window, cx);
                     })),
                 )
                 .child(
@@ -691,7 +1016,7 @@ impl GameVaultApp {
                         this.toggle_favorites_only(cx);
                     })),
                 )
-                .child(rail_sep(cx))
+                .child(div().h(px(6.)))
                 .child(
                     rail_item(
                         "rail-history",
@@ -710,6 +1035,21 @@ impl GameVaultApp {
                         this.sidebar_navigate(ActiveTab::History, window, cx);
                     })),
                 )
+                .child(
+                    rail_item(
+                        "rail-viethoa",
+                        "Việt hóa".to_string(),
+                        IconName::BookOpen,
+                        is_tab_active(ActiveTab::VietHoa),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
+                    })),
+                )
+                .child(div().h(px(6.)))
                 .child(
                     rail_item(
                         "rail-cleaner",
@@ -770,42 +1110,12 @@ impl GameVaultApp {
                         this.sidebar_navigate(ActiveTab::Settings, window, cx);
                     })),
                 )
-                .when(drives.len() > 1, |el| {
-                    el.child(rail_sep(cx))
-                        .child(
-                            Button::new("rail-drive-all")
-                                .xsmall()
-                                .when(self.drive_filter.is_none(), |b| b.primary())
-                                .when(self.drive_filter.is_some(), |b| b.ghost())
-                                .label("All")
-                                .tooltip("Tất cả ổ đĩa")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.drive_filter = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .children(drives.into_iter().map(|drive| {
-                            let active = self.drive_filter.as_deref() == Some(drive.as_str());
-                            let d_clone = drive.clone();
-                            Button::new(SharedString::from(format!("rail-drive-{drive}")))
-                                .xsmall()
-                                .when(active, |b| b.primary())
-                                .when(!active, |b| b.ghost())
-                                .label(drive.clone())
-                                .tooltip(format!("Lọc ổ đĩa {drive}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.drive_filter = Some(d_clone.clone());
-                                    this.active_tab = ActiveTab::Library;
-                                    cx.notify();
-                                }))
-                        }))
-                })
                 .child(div().flex_1())
                 .into_any_element();
         }
 
-        // ── Expanded sidebar (Linear-style) ─────────────────────────────────────────────
-        // Returns a stateful row; caller attaches `.on_click`.
+        // ── Expanded Full-Height FM27 Studio Tonal Sidebar (208px) ──────────────────────
+        // Exact FM27 Studio nav row: surface-elevated active pill (no left bar), accent icon, pill badge.
         let nav_row = |id: &'static str,
                        label: &'static str,
                        icon: IconName,
@@ -814,59 +1124,39 @@ impl GameVaultApp {
                        badge: Option<String>,
                        highlight: bool,
                        cx: &mut Context<Self>| {
-            let primary = cx.theme().primary;
-            let fg = cx.theme().foreground;
-            let muted = cx.theme().muted_foreground;
-            let hover_bg = cx.theme().list_hover;
             let warning = cx.theme().warning;
             div()
                 .id(id)
-                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .h(px(30.))
+                .w_full()
+                .h(px(32.))
                 .px_2p5()
-                .rounded_md()
+                .rounded_lg()
                 .cursor_pointer()
-                .when(active, |el| el.bg(primary.opacity(0.14)).text_color(fg))
+                .when(active, |el| {
+                    el.bg(elevated).text_color(fg).font_semibold()
+                })
                 .when(!active, |el| {
                     el.text_color(muted)
-                        .hover(move |s| s.bg(hover_bg).text_color(fg))
-                })
-                .when(active, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(-4.))
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(primary)),
-                    )
+                        .hover(move |s| s.bg(row_hover).text_color(fg))
                 })
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap_2p5()
                         .min_w_0()
-                        .child(Icon::new(icon).small().text_color(if active {
-                            primary
+                        .child(Icon::new(icon).xsmall().text_color(if active {
+                            accent
                         } else {
-                            icon_color.unwrap_or(muted)
+                            icon_color.unwrap_or(muted.opacity(0.85))
                         }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .when(active, |d| d.font_semibold())
-                                .child(label),
-                        ),
+                        .child(div().text_xs().truncate().child(label)),
                 )
                 .when_some(badge, |el, txt| {
                     el.child(if highlight {
@@ -876,8 +1166,8 @@ impl GameVaultApp {
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
-                            .h(px(18.))
                             .px_1p5()
+                            .py_0p5()
                             .rounded_full()
                             .bg(warning.opacity(0.16))
                             .text_xs()
@@ -889,24 +1179,28 @@ impl GameVaultApp {
                     } else {
                         div()
                             .flex_shrink_0()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(if active { accent_soft } else { well })
                             .text_xs()
-                            .font_medium()
-                            .text_color(if active { primary } else { muted.opacity(0.8) })
+                            .font_semibold()
+                            .text_color(if active { accent } else { muted_ink })
                             .child(txt)
                             .into_any_element()
                     })
                 })
         };
 
-        let group_label = |label: &'static str, cx: &mut Context<Self>| {
+        let group_label = |label: &'static str, first: bool| {
             div()
                 .px_2p5()
-                .pt_2()
-                .pb_1()
+                .when(first, |d| d.mt_1())
+                .when(!first, |d| d.mt_3())
+                .mb_1()
                 .text_xs()
                 .font_semibold()
-
-                .text_color(cx.theme().muted_foreground.opacity(0.7))
+                .text_color(muted_ink)
                 .child(label)
         };
 
@@ -922,577 +1216,590 @@ impl GameVaultApp {
             let d = &drives[active_idx];
             self.drive_stats.get(d).map(|info| (d.clone(), *info))
         };
-        let drive_pcts: Vec<f32> = drives
-            .iter()
-            .map(|d| self.drive_stats.get(d).map(|i| i.used_percent()).unwrap_or(0.0))
-            .collect();
-        let active_drive_games = active_drive_stat
-            .as_ref()
-            .map(|(d, _)| self.data.games.iter().filter(|g| g.drive == *d).count())
-            .unwrap_or(0);
 
-        let mut recent_pinned: Vec<GameEntry> = self
-            .data
-            .games
-            .iter()
-            .filter(|g| g.last_played_at.is_some())
-            .cloned()
-            .collect();
-        recent_pinned.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
-        recent_pinned.truncate(2);
+        let watch_active = self.data.auto_watch_folders && self.folder_watcher.is_some();
+
+        // Footer dot & drive stats (mirrors FM27 Studio's compact Arsenal Live C++ footer card)
+        let (footer_dot, footer_title, footer_sub, footer_pct) =
+            if let Some((drv, info)) = active_drive_stat {
+                let pct = info.used_percent();
+                let dot = if pct >= 90.0 {
+                    cx.theme().danger
+                } else if pct >= 80.0 {
+                    cx.theme().warning
+                } else {
+                    cx.theme().success
+                };
+                let drv_clean = drv.trim_end_matches(':');
+                let title = if all_drives_count > 1 {
+                    format!("Ổ {drv_clean} · {}/{}", active_idx + 1, all_drives_count)
+                } else if total_size > 0 {
+                    format!("Ổ {drv_clean} · {}", format_bytes(total_size))
+                } else {
+                    format!("Ổ {drv_clean} · {}", format_bytes(info.total_bytes))
+                };
+                let free_compact = if info.free_bytes >= 1024 * 1024 * 1024 * 100 {
+                    format!(
+                        "{:.0} GB",
+                        info.free_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                    )
+                } else {
+                    format_bytes(info.free_bytes)
+                };
+                let sub = format!("Còn {free_compact} · {}%", pct.round() as u32);
+                (dot, title, sub, Some(pct))
+            } else {
+                let dot = if watch_active {
+                    cx.theme().success
+                } else {
+                    accent
+                };
+                let title = format!("{total_games} game");
+                let sub = if total_size > 0 {
+                    format!("{} · v{}", format_bytes(total_size), env!("CARGO_PKG_VERSION"))
+                } else {
+                    format!("Sẵn sàng · v{}", env!("CARGO_PKG_VERSION"))
+                };
+                (dot, title, sub, None)
+            };
 
         div()
             .flex()
             .flex_col()
-            .w(px(204.))
+            .w(px(208.))
             .h_full()
             .flex_shrink_0()
             .bg(cx.theme().sidebar)
-            .px_2p5()
-            .pt_1()
-            .pb_2p5()
-            .gap_1()
+            // 1. Sidebar Brand Header (40px, matches FM27 Studio top-left brand row)
             .child(
-                // Group 1: THƯ VIỆN (Tổng quan is #1)
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(group_label("THƯ VIỆN", cx))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .h(px(40.))
+                    .px_3()
+                    .flex_shrink_0()
                     .child(
-                        nav_row(
-                            "nav-dashboard",
-                            "Tổng quan",
-                            IconName::ChartPie,
-                            is_tab_active(ActiveTab::Dashboard),
-                            None,
-                            None,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Dashboard, window, cx);
-                        })),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(div().size(px(10.)).rounded(px(4.)).bg(accent))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .text_sm()
+                                    .font_bold()
+                                    .child(div().text_color(fg).child("Game"))
+                                    .child(div().text_color(accent).child("Vault")),
+                            ),
                     )
                     .child(
-                        nav_row(
-                            "nav-library",
-                            "Tất cả game",
-                            IconName::LayoutDashboard,
-                            is_tab_active(ActiveTab::Library),
-                            None,
-                            Some(total_games.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Library, window, cx);
-                        })),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(8.))
+                            .window_control_area(WindowControlArea::Drag),
                     )
-                    .when(updates_count > 0, |el| {
-                        el.child(
-                            nav_row(
-                                "nav-updates",
-                                "Có bản mới",
-                                IconName::ArrowDown,
-                                is_tab_active(ActiveTab::Updates),
-                                None,
-                                Some(updates_count.to_string()),
-                                true,
-                                cx,
-                            )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(well)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(muted)
+                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                    ),
+            )
+            // 2. Sidebar Spotlight Trigger (exact FM27 Studio `[🔍 Tìm nhanh...  Ctrl+K]`)
+            .child(
+                div()
+                    .px_2p5()
+                    .pb_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("sb-spotlight-btn")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .h(px(32.))
+                            .px_2p5()
+                            .rounded_lg()
+                            .bg(well)
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(muted)
+                            .hover(move |s| s.bg(elevated).text_color(fg))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.sidebar_navigate(ActiveTab::Updates, window, cx);
-                            })),
-                        )
-                    })
-                    .child(
-                        nav_row(
-                            "nav-viethoa",
-                            "Việt hóa",
-                            IconName::BookOpen,
-                            is_tab_active(ActiveTab::VietHoa),
-                            None,
-                            viethoa_count.map(|n| n.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-favorites",
-                            "Yêu thích",
-                            if fav_active || favorites_count > 0 {
-                                IconName::StarFill
-                            } else {
-                                IconName::Star
-                            },
-                            fav_active,
-                            (favorites_count > 0).then(|| cx.theme().warning),
-                            (favorites_count > 0).then(|| favorites_count.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_favorites_only(cx);
-                        })),
+                                this.open_command_palette(window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(Icon::new(IconName::Search).xsmall())
+                                    .child(div().truncate().child("Tìm nhanh...")),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(muted_ink)
+                                    .child("Ctrl+K"),
+                            ),
                     ),
             )
-            .when(!recent_pinned.is_empty(), |el| {
-                // Pinned "Chơi gần đây" (up to 2 games for 1-click resume)
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(group_label("CHƠI GẦN ĐÂY", cx))
-                        .children(recent_pinned.into_iter().enumerate().map(|(idx, g)| {
-                            let nav_id = g.id.clone();
-                            let play_id = g.id.clone();
-                            let has_exe = g.executable.is_some();
-                            let grp = SharedString::from(format!("sb-pin-grp-{idx}"));
-                            div()
-                                .id(SharedString::from(format!("sb-pin-{idx}")))
-                                .group(grp.clone())
-                                .relative()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .h(px(30.))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(cx.theme().list_hover))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate_to_game_and_tab(nav_id.clone(), window, cx);
-                                }))
-                                .child(render_game_mini_banner(&g, 30.0, 18.0, cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_medium()
-                                        .truncate()
-                                        .child(g.display_name().to_string()),
-                                )
-                                .when(has_exe, |row| {
-                                    row.child(
-                                        div()
-                                            .absolute()
-                                            .right_1()
-                                            .top_0()
-                                            .bottom_0()
-                                            .flex()
-                                            .items_center()
-                                            .invisible()
-                                            .group_hover(grp, |s| s.visible())
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .child(
-                                                Button::new(SharedString::from(format!(
-                                                    "sb-pin-play-{idx}"
-                                                )))
-                                                .primary()
-                                                .xsmall()
-                                                .icon(IconName::Play)
-                                                .tooltip("Chơi ngay")
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.launch_game(
-                                                            play_id.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                            ),
-                                    )
-                                })
-                        })),
-                )
-            })
+            // 3. Scrollable Navigation Groups (exact FM27 Studio hierarchy)
             .child(
-                // Group 2: CÔNG CỤ
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(group_label("CÔNG CỤ", cx))
+                    .id("sidebar-nav-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .px_2p5()
+                    .overflow_y_scrollbar()
                     .child(
-                        nav_row(
-                            "nav-history",
-                            "Bảng tin web",
-                            IconName::Globe,
-                            is_tab_active(ActiveTab::History),
-                            None,
-                            (feed_badge_count > 0).then(|| feed_badge_count.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::History, window, cx);
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-cleaner",
-                            "Dọn rác",
-                            IconName::HardDrive,
-                            is_tab_active(ActiveTab::Cleaner),
-                            None,
-                            (junk_count > 0).then(|| junk_count.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Cleaner, window, cx);
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-folders",
-                            "Thư mục quét",
-                            IconName::FolderOpen,
-                            is_tab_active(ActiveTab::Folders),
-                            None,
-                            Some(folders_count.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Folders, window, cx);
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-sites",
-                            "Trang nguồn",
-                            IconName::ExternalLink,
-                            is_tab_active(ActiveTab::Sites),
-                            None,
-                            Some(sites_count.to_string()),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Sites, window, cx);
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-settings",
-                            "Cài đặt",
-                            IconName::Settings,
-                            is_tab_active(ActiveTab::Settings),
-                            None,
-                            None,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.sidebar_navigate(ActiveTab::Settings, window, cx);
-                        })),
-                    ),
-            )
-            .when(all_drives_count > 1, |el| {
-                // Drive filter pills (3-column grid)
-                let mut drive_items: Vec<(Option<String>, String)> =
-                    Vec::with_capacity(drives.len() + 1);
-                drive_items.push((None, "Tất cả".to_string()));
-                for drv in &drives {
-                    drive_items.push((Some(drv.clone()), drv.clone()));
-                }
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(group_label("LỌC THEO Ổ", cx))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .px_1()
-                                .children(drive_items.chunks(3).enumerate().map(|(r_idx, row)| {
-                                    let missing = 3usize.saturating_sub(row.len());
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap_1()
-                                        .w_full()
-                                        .children(row.iter().enumerate().map(
-                                            |(c_idx, (drv_opt, label))| {
-                                                let active = self.drive_filter == *drv_opt;
-                                                let click_val = drv_opt.clone();
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "sb-drv-{r_idx}-{c_idx}"
-                                                    )))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .h(px(24.))
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .font_semibold()
-                                                    .bg(if active {
-                                                        cx.theme().primary.opacity(0.14)
-                                                    } else {
-                                                        cx.theme().group_box.opacity(0.8)
-                                                    })
-                                                    .text_color(if active {
-                                                        cx.theme().primary
-                                                    } else {
-                                                        cx.theme().muted_foreground
-                                                    })
-                                                    .hover(|s| {
-                                                        s.bg(if active {
-                                                            cx.theme().primary.opacity(0.22)
-                                                        } else {
-                                                            cx.theme().list_hover
-                                                        })
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.drive_filter = click_val.clone();
-                                                        if click_val.is_some() {
-                                                            this.active_tab = ActiveTab::Library;
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .child(div().truncate().child(label.clone()))
+                        div()
+                            .flex()
+                            .flex_col()
+                            .pb_2()
+                            // Group 1: THƯ VIỆN
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(group_label("THƯ VIỆN", true))
+                                    .child(
+                                        nav_row(
+                                            "nav-dashboard",
+                                            "Tổng quan",
+                                            IconName::ChartPie,
+                                            is_tab_active(ActiveTab::Dashboard),
+                                            None,
+                                            None,
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Dashboard, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-library",
+                                            "Tất cả game",
+                                            IconName::LayoutDashboard,
+                                            is_tab_active(ActiveTab::Library),
+                                            None,
+                                            Some(total_games.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Library, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-updates",
+                                            "Có bản mới",
+                                            IconName::ArrowDown,
+                                            is_tab_active(ActiveTab::Updates),
+                                            None,
+                                            (updates_count > 0).then(|| updates_count.to_string()),
+                                            updates_count > 0,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Updates, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-favorites",
+                                            "Yêu thích",
+                                            if fav_active || favorites_count > 0 {
+                                                IconName::StarFill
+                                            } else {
+                                                IconName::Star
                                             },
-                                        ))
-                                        .children((0..missing).map(|_| div().flex_1().min_w_0()))
-                                })),
-                        ),
-                )
-            })
-            .child(div().flex_1())
-            .when(total_games > 0 || self.data.last_scan_ms.is_some(), |el| {
-                let has_drive_stat = active_drive_stat.is_some();
-                el.child(
-                    div()
-                        .id("sidebar-drive-bento")
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .px_3()
-                        .py_2p5()
-                        .rounded_xl()
-                        .bg(cx.theme().group_box)
-                        .border_1()
-                        .border_color(themes::card_hairline_border(self.data.dark_mode))
-                        .when(all_drives_count > 1, |c| {
-                            c.cursor_pointer()
-                                .hover(|s| s.bg(cx.theme().list_hover))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cycle_sidebar_drive(cx);
-                                }))
-                        })
-                        .when_some(active_drive_stat, |box_el, (drv, info)| {
-                            let pct = info.used_percent();
-                            let pct_col = if pct >= 90.0 {
-                                cx.theme().danger
-                            } else if pct >= 80.0 {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().muted_foreground
-                            };
-                            let bar_col = if pct >= 90.0 {
-                                cx.theme().danger
-                            } else if pct >= 80.0 {
-                                cx.theme().warning
-                            } else {
-                                cx.theme().primary
-                            };
-                            box_el
-                                .child(
-                                    // `Ổ B: • 3.73 TB`               `94% đầy`
+                                            fav_active,
+                                            (favorites_count > 0).then(|| cx.theme().warning),
+                                            (favorites_count > 0)
+                                                .then(|| favorites_count.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_favorites_only(cx);
+                                        })),
+                                    ),
+                            )
+                            // Group 2: KHÁM PHÁ & VIỆT HÓA
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(group_label("KHÁM PHÁ & VIỆT HÓA", false))
+                                    .child(
+                                        nav_row(
+                                            "nav-history",
+                                            "Bảng tin web",
+                                            IconName::Globe,
+                                            is_tab_active(ActiveTab::History),
+                                            None,
+                                            (feed_badge_count > 0)
+                                                .then(|| feed_badge_count.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::History, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-viethoa",
+                                            "Việt hóa",
+                                            IconName::BookOpen,
+                                            is_tab_active(ActiveTab::VietHoa),
+                                            None,
+                                            viethoa_count.map(|n| n.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::VietHoa, window, cx);
+                                        })),
+                                    ),
+                            )
+                            // Group 3: CÔNG CỤ NÂNG CAO
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(group_label("CÔNG CỤ NÂNG CAO", false))
+                                    .child(
+                                        nav_row(
+                                            "nav-cleaner",
+                                            "Dọn rác",
+                                            IconName::HardDrive,
+                                            is_tab_active(ActiveTab::Cleaner),
+                                            None,
+                                            (junk_count > 0).then(|| junk_count.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Cleaner, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-folders",
+                                            "Thư mục quét",
+                                            IconName::FolderOpen,
+                                            is_tab_active(ActiveTab::Folders),
+                                            None,
+                                            Some(folders_count.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Folders, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-sites",
+                                            "Trang nguồn",
+                                            IconName::ExternalLink,
+                                            is_tab_active(ActiveTab::Sites),
+                                            None,
+                                            Some(sites_count.to_string()),
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Sites, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
+                                            "nav-settings",
+                                            "Cài đặt",
+                                            IconName::Settings,
+                                            is_tab_active(ActiveTab::Settings),
+                                            None,
+                                            None,
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::Settings, window, cx);
+                                        })),
+                                    ),
+                            )
+                            // Compact Drive Quick-Filter Pills (when >1 drive)
+                            .when(all_drives_count > 1, |el| {
+                                let mut drive_items: Vec<(Option<String>, String)> =
+                                    Vec::with_capacity(drives.len() + 1);
+                                drive_items.push((None, "Tất cả".to_string()));
+                                for drv in &drives {
+                                    drive_items.push((Some(drv.clone()), drv.clone()));
+                                }
+                                el.child(
                                     div()
                                         .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
+                                        .flex_col()
                                         .gap_1()
-                                        .text_xs()
+                                        .child(group_label("LỌC THEO Ổ ĐĨA", false))
                                         .child(
                                             div()
                                                 .flex()
-                                                .flex_row()
-                                                .items_center()
+                                                .flex_col()
                                                 .gap_1()
-                                                .min_w_0()
-                                                .child(
-                                                    Icon::new(IconName::HardDrive)
-                                                        .xsmall()
-                                                        .text_color(cx.theme().muted_foreground),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_semibold()
-                                                        .child(format!("Ổ {drv}")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(format!(
-                                                            "• {}",
-                                                            format_bytes(info.total_bytes)
-                                                        )),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .font_semibold()
-                                                .text_color(pct_col)
-                                                .child(format!("{}% đầy", pct.round() as u32)),
+                                                .children(drive_items.chunks(3).enumerate().map(
+                                                    |(r_idx, row)| {
+                                                        let missing =
+                                                            3usize.saturating_sub(row.len());
+                                                        div()
+                                                            .flex()
+                                                            .flex_row()
+                                                            .gap_1()
+                                                            .w_full()
+                                                            .children(row.iter().enumerate().map(
+                                                                |(c_idx, (drv_opt, label))| {
+                                                                    let active =
+                                                                        self.drive_filter == *drv_opt;
+                                                                    let click_val = drv_opt.clone();
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "sb-drv-{r_idx}-{c_idx}"
+                                                                            ),
+                                                                        ))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .h(px(24.))
+                                                                        .rounded_md()
+                                                                        .cursor_pointer()
+                                                                        .text_xs()
+                                                                        .font_semibold()
+                                                                        .bg(if active {
+                                                                            accent_soft
+                                                                        } else {
+                                                                            well
+                                                                        })
+                                                                        .text_color(if active {
+                                                                            accent
+                                                                        } else {
+                                                                            muted
+                                                                        })
+                                                                        .hover(move |s| {
+                                                                            s.bg(if active {
+                                                                                accent.opacity(0.22)
+                                                                            } else {
+                                                                                elevated
+                                                                            })
+                                                                            .text_color(if active {
+                                                                                accent
+                                                                            } else {
+                                                                                fg
+                                                                            })
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                this.drive_filter =
+                                                                                    click_val
+                                                                                        .clone();
+                                                                                if click_val
+                                                                                    .is_some()
+                                                                                {
+                                                                                    this.active_tab =
+                                                                                        ActiveTab::Library;
+                                                                                }
+                                                                                cx.notify();
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .truncate()
+                                                                                .child(label.clone()),
+                                                                        )
+                                                                },
+                                                            ))
+                                                            .children(
+                                                                (0..missing)
+                                                                    .map(|_| div().flex_1().min_w_0()),
+                                                            )
+                                                    },
+                                                )),
                                         ),
                                 )
-                                .child(
-                                    Progress::new("sidebar-drv-meter")
-                                        .xsmall()
-                                        .color(bar_col)
-                                        .value(pct),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!("Trống {}", format_bytes(info.free_bytes)))
-                                        .when(active_drive_games > 0, |r| {
-                                            r.child(format!("{active_drive_games} game"))
-                                        }),
-                                )
-                        })
-                        .when(all_drives_count > 1, |box_el| {
-                            // Pagination dots `‹ ● ━ ● ● ›  2/5` — click to switch drive
-                            let danger = cx.theme().danger;
-                            let primary = cx.theme().primary;
-                            let muted = cx.theme().muted_foreground;
-                            let n = all_drives_count;
-                            box_el.child(
+                            }),
+                    ),
+            )
+            // 4. Compact Tonal Footer Card (exact twin of FM27 Studio's bottom status card)
+            .child(
+                div()
+                    .p_2p5()
+                    .pt_1p5()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("sidebar-drive-bento")
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_2()
+                            .rounded_xl()
+                            .bg(elevated)
+                            .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
-                                    .pt_0p5()
+                                    .gap_2()
                                     .child(
                                         div()
-                                            .id("sb-drv-prev")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(px(18.))
-                                            .rounded_md()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(cx.theme().secondary))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.sidebar_drive_idx =
-                                                    (this.sidebar_drive_idx % n + n - 1) % n;
-                                                cx.notify();
-                                            }))
-                                            .child("‹"),
-                                    )
-                                    .child(
-                                        div()
+                                            .id("sb-footer-cycle")
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap_1()
-                                            .children(drive_pcts.iter().enumerate().map(
-                                                |(i, p)| {
-                                                    let is_cur = i == active_idx;
-                                                    let col = if *p >= 90.0 {
-                                                        danger
-                                                    } else if is_cur {
-                                                        primary
-                                                    } else {
-                                                        muted.opacity(0.4)
-                                                    };
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "sb-drv-dot-{i}"
-                                                        )))
-                                                        .h(px(5.))
-                                                        .w(px(if is_cur { 12. } else { 5. }))
-                                                        .rounded_full()
-                                                        .bg(col)
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.sidebar_drive_idx = i;
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                },
-                                            ))
+                                            .gap_2()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .rounded_lg()
+                                            .when(all_drives_count > 1, |d| {
+                                                d.cursor_pointer()
+                                                    .tooltip(|window, cx| {
+                                                        gpui_kit::component::tooltip::Tooltip::new(
+                                                            "Bấm để chuyển xem dung lượng ổ đĩa khác",
+                                                        )
+                                                        .build(window, cx)
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cycle_sidebar_drive(cx);
+                                                    }))
+                                            })
                                             .child(
                                                 div()
-                                                    .pl_1()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(format!("{}/{}", active_idx + 1, n)),
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .flex_shrink_0()
+                                                    .bg(footer_dot),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(fg)
+                                                            .truncate()
+                                                            .child(footer_title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family(
+                                                                cx.theme().mono_font_family.clone(),
+                                                            )
+                                                            .text_size(px(10.5))
+                                                            .text_color(muted_ink)
+                                                            .truncate()
+                                                            .child(footer_sub),
+                                                    ),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .id("sb-drv-next")
+                                            .id("sb-footer-refresh")
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .size(px(18.))
-                                            .rounded_md()
-                                            .text_sm()
-                                            .text_color(muted)
+                                            .size(px(26.))
+                                            .rounded_lg()
+                                            .flex_shrink_0()
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(cx.theme().secondary))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.cycle_sidebar_drive(cx);
+                                            .text_color(muted)
+                                            .hover(move |s| {
+                                                s.bg(elevated_hover).text_color(fg)
+                                            })
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "Quét lại ổ đĩa game (F5)",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_scan(window, cx);
                                             }))
-                                            .child("›"),
+                                            .child(if self.is_scanning {
+                                                Spinner::new()
+                                                    .xsmall()
+                                                    .color(accent)
+                                                    .into_any_element()
+                                            } else {
+                                                Icon::new(IconName::RefreshCw)
+                                                    .xsmall()
+                                                    .into_any_element()
+                                            }),
                                     ),
                             )
-                        })
-                        .when(!has_drive_stat && total_size > 0, |box_el| {
-                            box_el.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .text_xs()
-                                    .child(
-                                        div()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("Dung lượng thư viện"),
-                                    )
-                                    .child(div().font_semibold().child(format_bytes(total_size))),
-                            )
-                        }),
-                )
-            })
+                            .when_some(footer_pct, |box_el, pct| {
+                                let bar_col = if pct >= 90.0 {
+                                    cx.theme().danger
+                                } else if pct >= 80.0 {
+                                    cx.theme().warning
+                                } else {
+                                    accent
+                                };
+                                box_el.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(3.))
+                                        .rounded_full()
+                                        .bg(well)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(bar_col)
+                                                .w(relative((pct / 100.0).clamp(0.02, 1.0))),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1620,13 +1927,14 @@ impl GameVaultApp {
             .flex()
             .flex_col()
             .gap_1p5()
-            .mx_4()
-            .mt_2p5()
+            .mx_5()
+            .mt_1()
             .mb_1()
             .px_3p5()
             .py_2()
             .rounded_xl()
-            .bg(cx.theme().secondary.opacity(0.85))
+            .bg(cx.theme().group_box)
+            .shadow_xs()
             .child(
                 div()
                     .flex()
@@ -1754,25 +2062,6 @@ impl GameVaultApp {
         let bulk_count = self.selected_bulk_ids.len();
         let current_sort = self.data.sort_by;
         let sort_entity = cx.entity();
-        let context_title: String = if self.active_tab == ActiveTab::Updates {
-            "Cập nhật".to_string()
-        } else if self.favorites_only {
-            "Yêu thích".to_string()
-        } else {
-            match self.status_filter {
-                StatusFilter::All => {
-                    if has_any_filter {
-                        "Đã lọc".to_string()
-                    } else {
-                        "Tất cả game".to_string()
-                    }
-                }
-                StatusFilter::UpdateAvailable => "Có bản mới".to_string(),
-                StatusFilter::NeedsReview => "Cần đối chiếu".to_string(),
-                StatusFilter::UpToDate => "Đã cập nhật".to_string(),
-                StatusFilter::Unchecked => "Chưa kiểm tra".to_string(),
-            }
-        };
         let context_clearable = self.active_tab == ActiveTab::Library && has_any_filter;
         let upd_sub_counts = (
             self.count_updates(),
@@ -1785,6 +2074,41 @@ impl GameVaultApp {
             StatusFilter::Unchecked,
         ];
 
+        let dark = self.data.dark_mode;
+        let card = cx.theme().group_box;
+        let well = themes::surface_well(dark, cx.theme());
+        let row_hover = themes::surface_row_hover(dark);
+        let accent = cx.theme().primary;
+        let accent_soft = themes::accent_soft(cx.theme());
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let muted_ink = themes::muted_ink(cx.theme());
+
+        let shown_size_bytes: u64 = games.iter().filter_map(|g| g.size_bytes).sum();
+        let shown_updates = games
+            .iter()
+            .filter(|g| matches!(g.status, UpdateStatus::UpdateAvailable))
+            .count();
+        let shown_with_ver = games
+            .iter()
+            .filter(|g| g.effective_version().is_some())
+            .count();
+        let shown_ver_pct = if total_shown > 0 {
+            ((shown_with_ver as f32 / total_shown as f32) * 100.0).round() as u32
+        } else {
+            0
+        };
+        let all_lib_count = self.data.games.len();
+        let all_updates_count = self.count_updates();
+        let all_review_count = self.count_needs_review();
+        let all_uptodate_count = self
+            .data
+            .games
+            .iter()
+            .filter(|g| matches!(g.status, UpdateStatus::UpToDate))
+            .count();
+        let all_fav_count = self.count_favorites();
+
         div()
             .flex()
             .flex_row()
@@ -1794,7 +2118,7 @@ impl GameVaultApp {
             .overflow_hidden()
             .when(!single_pane_inspector, |el| {
                 el.child(
-                    // Left/Center games list/grid pane inside Arc Floating Sheet
+                    // Left/Center games list/grid/table pane (FM27 Studio SquadView layout)
                     div()
                         .flex()
                         .flex_col()
@@ -1802,8 +2126,357 @@ impl GameVaultApp {
                         .h_full()
                         .min_w_0()
                         .overflow_hidden()
+                        // Row 1: Scope Pill Bar (exact twin of FM27 Studio SquadView's top scope strip)
+                        .child(if self.active_tab == ActiveTab::Updates {
+                            let (n_upd, n_review, n_store) = upd_sub_counts;
+                            let cur = self.updates_sub_tab;
+                            let tabs: [(UpdatesSubTab, &'static str, IconName, usize, Hsla); 3] = [
+                                (
+                                    UpdatesSubTab::UpdateAvailable,
+                                    "Có bản mới",
+                                    IconName::ArrowDown,
+                                    n_upd,
+                                    cx.theme().warning,
+                                ),
+                                (
+                                    UpdatesSubTab::NeedsReview,
+                                    "Cần đối chiếu",
+                                    IconName::Search,
+                                    n_review,
+                                    cx.theme().info,
+                                ),
+                                (
+                                    UpdatesSubTab::StoreNewer,
+                                    "Store mới hơn Web",
+                                    IconName::Globe,
+                                    n_store,
+                                    cx.theme().success,
+                                ),
+                            ];
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .mx_4()
+                                .mt_2()
+                                .p_1p5()
+                                .rounded_xl()
+                                .bg(card)
+                                .shadow_xs()
+                                .children(tabs.into_iter().enumerate().map(
+                                    |(i, (tab, label, icon, count, tab_col))| {
+                                        let active = cur == tab;
+                                        div()
+                                            .id(SharedString::from(format!("upd-subtab-{i}")))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .h(px(30.))
+                                            .px_2p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .when(active, |b| {
+                                                b.bg(tab_col.opacity(0.15)).text_color(tab_col)
+                                            })
+                                            .when(!active, |b| {
+                                                b.text_color(muted)
+                                                    .hover(move |s| s.bg(row_hover).text_color(fg))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.updates_sub_tab = tab;
+                                                if tab == UpdatesSubTab::UpdateAvailable {
+                                                    this.data.sort_by = SortBy::WebUpdatedAt;
+                                                    this.data.sort_dir = SortDirection::Desc;
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(Icon::new(icon).xsmall())
+                                            .child(label)
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(if active { tab_col } else { well })
+                                                    .text_color(if active {
+                                                        cx.theme().primary_foreground
+                                                    } else {
+                                                        muted_ink
+                                                    })
+                                                    .text_xs()
+                                                    .font_bold()
+                                                    .child(count.to_string()),
+                                            )
+                                    },
+                                ))
+                        } else {
+                            let scope_pill = |id: &'static str,
+                                              icon: IconName,
+                                              label: &'static str,
+                                              count: usize,
+                                              active: bool| {
+                                div()
+                                    .id(id)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .h(px(30.))
+                                    .px_2p5()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .when(active, |b| b.bg(accent_soft).text_color(accent))
+                                    .when(!active, |b| {
+                                        b.text_color(muted)
+                                            .hover(move |s| s.bg(row_hover).text_color(fg))
+                                    })
+                                    .child(Icon::new(icon).xsmall())
+                                    .child(label)
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(if active { accent } else { well })
+                                            .text_color(if active {
+                                                cx.theme().primary_foreground
+                                            } else {
+                                                muted_ink
+                                            })
+                                            .text_xs()
+                                            .font_bold()
+                                            .child(count.to_string()),
+                                    )
+                            };
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .mx_4()
+                                .mt_2()
+                                .p_1p5()
+                                .rounded_xl()
+                                .bg(card)
+                                .shadow_xs()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            scope_pill(
+                                                "scope-all",
+                                                IconName::LayoutDashboard,
+                                                "Tất cả",
+                                                all_lib_count,
+                                                !self.favorites_only
+                                                    && self.status_filter == StatusFilter::All,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.favorites_only = false;
+                                                this.status_filter = StatusFilter::All;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            scope_pill(
+                                                "scope-updates",
+                                                IconName::ArrowDown,
+                                                "Có bản mới",
+                                                all_updates_count,
+                                                !self.favorites_only
+                                                    && self.status_filter
+                                                        == StatusFilter::UpdateAvailable,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.favorites_only = false;
+                                                this.status_filter = StatusFilter::UpdateAvailable;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            scope_pill(
+                                                "scope-review",
+                                                IconName::Search,
+                                                "Đối chiếu",
+                                                all_review_count,
+                                                !self.favorites_only
+                                                    && self.status_filter
+                                                        == StatusFilter::NeedsReview,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.favorites_only = false;
+                                                this.status_filter = StatusFilter::NeedsReview;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            scope_pill(
+                                                "scope-uptodate",
+                                                IconName::CircleCheck,
+                                                "Mới nhất",
+                                                all_uptodate_count,
+                                                !self.favorites_only
+                                                    && self.status_filter
+                                                        == StatusFilter::UpToDate,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.favorites_only = false;
+                                                this.status_filter = StatusFilter::UpToDate;
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            scope_pill(
+                                                "scope-fav",
+                                                IconName::StarFill,
+                                                "Yêu thích",
+                                                all_fav_count,
+                                                self.favorites_only,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.favorites_only = !this.favorites_only;
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                                .when(context_clearable, |bar| {
+                                    bar.child(
+                                        div()
+                                            .id("lib-clear-filter")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .h(px(26.))
+                                            .px_2()
+                                            .rounded_lg()
+                                            .bg(cx.theme().danger.opacity(0.14))
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(cx.theme().danger)
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(cx.theme().danger)
+                                                    .text_color(cx.theme().danger_foreground)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.status_filter = StatusFilter::All;
+                                                this.favorites_only = false;
+                                                this.play_status_filter = None;
+                                                this.tag_filter = None;
+                                                this.drive_filter = None;
+                                                cx.notify();
+                                            }))
+                                            .child(Icon::new(IconName::Close).xsmall())
+                                            .child("Xóa lọc"),
+                                    )
+                                })
+                        })
+                        // Row 2: Compact 4-KPI Telemetry Strip (exact FM27 Studio SquadView KPI bar)
+                        .when(list_pane_w >= 540.0, |pane| {
+                            let mini_kpi = |label: &'static str,
+                                            sub: &'static str,
+                                            val: String,
+                                            val_col: Hsla| {
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .bg(card)
+                                    .shadow_xs()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(muted)
+                                                    .truncate()
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted_ink)
+                                                    .truncate()
+                                                    .child(sub),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_bold()
+                                            .flex_shrink_0()
+                                            .text_color(val_col)
+                                            .child(val),
+                                    )
+                            };
+                            pane.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .mx_4()
+                                    .mt_2()
+                                    .child(mini_kpi(
+                                        "Hiển thị",
+                                        "trong danh sách",
+                                        total_shown.to_string(),
+                                        fg,
+                                    ))
+                                    .child(mini_kpi(
+                                        "Dung lượng",
+                                        "tổng bộ lọc",
+                                        if shown_size_bytes > 0 {
+                                            format_bytes(shown_size_bytes)
+                                        } else {
+                                            "—".to_string()
+                                        },
+                                        accent,
+                                    ))
+                                    .child(mini_kpi(
+                                        "Bản mới",
+                                        "chờ cập nhật",
+                                        shown_updates.to_string(),
+                                        if shown_updates > 0 {
+                                            cx.theme().warning
+                                        } else {
+                                            cx.theme().success
+                                        },
+                                    ))
+                                    .child(mini_kpi(
+                                        "Nhận diện Ver",
+                                        "tỉ lệ có ver",
+                                        format!("{shown_ver_pct}%"),
+                                        cx.theme().info,
+                                    )),
+                            )
+                        })
+                        // Row 3: Unified Search & View Controls Card (recessed well input + tonal controls)
                         .child(
-                            // Single Calm Smart Control Row (replaces 4 cluttered toolbars!)
                             div()
                                 .flex()
                                 .flex_row()
@@ -1811,97 +2484,36 @@ impl GameVaultApp {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
+                                .mx_4()
+                                .mt_2()
+                                .mb_1()
                                 .px_3()
-                                .pt_3()
-                                .pb_1p5()
+                                .py_2()
+                                .rounded_xl()
+                                .bg(card)
+                                .shadow_xs()
                                 .child(
                                     div()
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap_2()
                                         .flex_1()
-                                        .min_w_0()
+                                        .min_w(px(160.))
+                                        .max_w(px(360.))
+                                        .h(px(32.))
+                                        .px_2p5()
+                                        .rounded_lg()
+                                        .bg(well)
                                         .child(
-                                            // Contextual title: `Tất cả game · 125` (+ × clear filter)
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .flex_shrink_0()
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .font_semibold()
-                                                        .child(context_title.clone()),
+                                            Input::new(&self.search_input)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .prefix(
+                                                    Icon::new(IconName::Search)
+                                                        .xsmall()
+                                                        .text_color(muted),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(format!("· {total_shown}")),
-                                                )
-                                                .when(context_clearable, |t| {
-                                                    t.child(
-                                                        div()
-                                                            .id("lib-clear-filter")
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .size(px(18.))
-                                                            .rounded_full()
-                                                            .bg(cx.theme().secondary)
-                                                            .cursor_pointer()
-                                                            .hover(|s| s.bg(cx.theme().list_hover))
-                                                            .tooltip(|window, cx| {
-                                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                                    "Xóa bộ lọc",
-                                                                )
-                                                                .build(window, cx)
-                                                            })
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.status_filter = StatusFilter::All;
-                                                                this.favorites_only = false;
-                                                                this.play_status_filter = None;
-                                                                this.tag_filter = None;
-                                                                this.drive_filter = None;
-                                                                cx.notify();
-                                                            }))
-                                                            .child(
-                                                                Icon::new(IconName::Close)
-                                                                    .xsmall()
-                                                                    .text_color(
-                                                                        cx.theme().muted_foreground,
-                                                                    ),
-                                                            ),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .flex_1()
-                                                .min_w(px(140.))
-                                                .max_w(px(340.))
-                                                .px_2()
-                                                .rounded_lg()
-                                                .bg(cx.theme().secondary)
-                                                .child(
-                                                    Input::new(&self.search_input)
-                                                        .appearance(false)
-                                                        .bordered(false)
-                                                        .prefix(
-                                                            Icon::new(IconName::Search)
-                                                                .xsmall()
-                                                                .text_color(
-                                                                    cx.theme().muted_foreground,
-                                                                ),
-                                                        )
-                                                        .cleanable(true),
-                                                ),
+                                                .cleanable(true),
                                         ),
                                 )
                                 .child(
@@ -1909,7 +2521,7 @@ impl GameVaultApp {
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap_1()
+                                        .gap_1p5()
                                         .flex_shrink_0()
                                         .child(
                                             Button::new("btn-toggle-filter-drawer")
@@ -2023,7 +2635,7 @@ impl GameVaultApp {
                                                 .gap_0p5()
                                                 .p_0p5()
                                                 .rounded_lg()
-                                                .bg(cx.theme().secondary)
+                                                .bg(well)
                                                 .child(
                                                     Button::new("view-mode-list")
                                                         .xsmall()
@@ -2034,7 +2646,7 @@ impl GameVaultApp {
                                                         .when(view_mode != ViewMode::List, |b| {
                                                             b.ghost()
                                                         })
-                                                        .tooltip("Danh sách card dòng ngang")
+                                                        .tooltip("Danh sách dòng ngang")
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.set_view_mode(ViewMode::List, cx);
                                                         })),
@@ -2072,106 +2684,6 @@ impl GameVaultApp {
                                         ),
                                 ),
                         )
-                        .when(self.active_tab == ActiveTab::Updates, |pane| {
-                            // Updates Triage Hub: 3 sub-tabs (counts match the sidebar exactly)
-                            let (n_upd, n_review, n_store) = upd_sub_counts;
-                            let cur = self.updates_sub_tab;
-                            let tabs: [(UpdatesSubTab, &'static str, usize, Hsla); 3] = [
-                                (
-                                    UpdatesSubTab::UpdateAvailable,
-                                    "Có bản mới",
-                                    n_upd,
-                                    cx.theme().warning,
-                                ),
-                                (
-                                    UpdatesSubTab::NeedsReview,
-                                    "Cần đối chiếu",
-                                    n_review,
-                                    cx.theme().info,
-                                ),
-                                (
-                                    UpdatesSubTab::StoreNewer,
-                                    "Store mới hơn Web",
-                                    n_store,
-                                    cx.theme().success,
-                                ),
-                            ];
-                            pane.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1()
-                                    .mx_3()
-                                    .mb_1p5()
-                                    .p_0p5()
-                                    .rounded_lg()
-                                    .bg(cx.theme().secondary.opacity(0.6))
-                                    .children(tabs.into_iter().enumerate().map(
-                                        |(i, (tab, label, count, accent))| {
-                                            let active = cur == tab;
-                                            div()
-                                                .id(SharedString::from(format!("upd-subtab-{i}")))
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .h(px(26.))
-                                                .px_2p5()
-                                                .rounded_md()
-                                                .cursor_pointer()
-                                                .text_xs()
-                                                .when(active, |el| {
-                                                    el.bg(cx.theme().background)
-                                                        .shadow_xs()
-                                                        .font_semibold()
-                                                        .text_color(cx.theme().foreground)
-                                                })
-                                                .when(!active, |el| {
-                                                    el.text_color(cx.theme().muted_foreground)
-                                                        .hover(|s| s.bg(cx.theme().list_hover))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.updates_sub_tab = tab;
-                                                    if tab == UpdatesSubTab::UpdateAvailable {
-                                                        this.data.sort_by = SortBy::WebUpdatedAt;
-                                                        this.data.sort_dir = SortDirection::Desc;
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    div()
-                                                        .size(px(6.))
-                                                        .rounded_full()
-                                                        .bg(if count > 0 {
-                                                            accent
-                                                        } else {
-                                                            cx.theme().muted_foreground.opacity(0.35)
-                                                        }),
-                                                )
-                                                .child(label)
-                                                .child(
-                                                    div()
-                                                        .px_1p5()
-                                                        .rounded_full()
-                                                        .bg(if active {
-                                                            accent.opacity(0.16)
-                                                        } else {
-                                                            cx.theme().secondary
-                                                        })
-                                                        .text_color(if active {
-                                                            accent
-                                                        } else {
-                                                            cx.theme().muted_foreground
-                                                        })
-                                                        .font_semibold()
-                                                        .child(count.to_string()),
-                                                )
-                                        },
-                                    )),
-                            )
-                        })
                         .when(
                             view_mode == ViewMode::Table && self.show_table_columns_drawer,
                             |pane| {
@@ -3490,7 +4002,8 @@ impl GameVaultApp {
                                         .size_full()
                                         .overflow_y_scroll()
                                         .track_scroll(&self.library_scroll)
-                                        .p_3()
+                                        .px_4()
+                                        .py_2()
                                         .flex()
                                         .flex_col()
                                         .gap_3()
@@ -3517,7 +4030,8 @@ impl GameVaultApp {
                                         .size_full()
                                         .overflow_scroll()
                                         .track_scroll(&self.library_scroll)
-                                        .p_3()
+                                        .px_4()
+                                        .py_2()
                                         .child(self.render_games_table_view(games, true, cx)),
                                 )
                                 .vertical_scrollbar(&self.library_scroll)
@@ -3535,7 +4049,8 @@ impl GameVaultApp {
                                         .size_full()
                                         .overflow_y_scroll()
                                         .track_scroll(&self.library_scroll)
-                                        .p_3()
+                                        .px_4()
+                                        .py_2()
                                         .child({
                                             let (card_w, _) =
                                                 Self::fluid_grid_metrics(list_pane_w);
@@ -3599,7 +4114,8 @@ impl GameVaultApp {
                                         ),
                                     )
                                     .size_full()
-                                    .p_3()
+                                    .px_4()
+                                    .py_2()
                                     .track_scroll(&self.library_list_scroll),
                                 )
                                 .vertical_scrollbar(&self.library_list_scroll)
@@ -3653,7 +4169,7 @@ impl GameVaultApp {
                     .or(game.cover_path.as_deref())
                     .and_then(themes::extract_dominant_accent);
                 el.child(
-                    // Right Arc Warm Inset Inspector Panel with cinematic Ambient Color Bleed
+                    // Right Floating FM27 Studio Tonal Inspector Card (Zero 1px borders, soft elevation)
                     div()
                         .flex()
                         .flex_col()
@@ -3662,8 +4178,8 @@ impl GameVaultApp {
                         .when(!single_pane_inspector, |p| {
                             p.w(px(inspector_width))
                                 .flex_shrink_0()
-                                .py_2p5()
-                                .pr_2p5()
+                                .py_2()
+                                .pr_3()
                         })
                         .child(
                             div()
@@ -3674,7 +4190,9 @@ impl GameVaultApp {
                                 .min_h_0()
                                 .w_full()
                                 .when(!single_pane_inspector, |c| {
-                                    c.rounded_xl().bg(cx.theme().secondary).overflow_hidden()
+                                    c.rounded_2xl()
+                                        .bg(themes::surface_well(self.data.dark_mode, cx.theme()))
+                                        .overflow_hidden()
                                 })
                                 .when(single_pane_inspector, |c| c.bg(cx.theme().background))
                                 .when_some(ambient_accent, |c, accent| {
@@ -4086,25 +4604,19 @@ impl GameVaultApp {
             .items_center()
             .w_full()
             .overflow_hidden()
-            .px_2p5()
+            .px_3()
             .py_2()
             .gap_3()
-            .rounded_lg()
+            .rounded_xl()
             .cursor_pointer()
-            .when(is_selected, |el| el.bg(cx.theme().list_active))
-            .when(!is_selected, |el| el.hover(|s| s.bg(cx.theme().list_hover)))
+            .when(is_selected, |el| el.bg(themes::accent_soft(cx.theme())))
+            .when(!is_selected, |el| {
+                el.bg(cx.theme().group_box)
+                    .hover(|s| s.bg(themes::surface_card_hover(self.data.dark_mode, cx.theme())))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(game_id.clone(), window, cx);
             }))
-            .child(
-                // Left accent bar (visible when selected, zero layout shift)
-                div()
-                    .w(px(3.))
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .when(is_selected, |b| b.bg(cx.theme().primary)),
-            )
             .when(show_bulk_box, |row| {
                 row.child(
                     div()
@@ -4191,6 +4703,9 @@ impl GameVaultApp {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("row-ver-{}", game.id)))
+                                    .flex_shrink_0()
+                                    .max_w(px(150.))
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .truncate()
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(cx.theme().foreground))
@@ -4212,7 +4727,10 @@ impl GameVaultApp {
                                 el.child(div().flex_shrink_0().child("→")).child(
                                     div()
                                         .flex_shrink_0()
+                                        .max_w(px(150.))
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .font_semibold()
+                                        .truncate()
                                         .text_color(if matches!(
                                             game.status,
                                             UpdateStatus::UpdateAvailable
@@ -4226,7 +4744,7 @@ impl GameVaultApp {
                             })
                             .when(!sub_tail_str.is_empty(), |el| {
                                 el.child(div().flex_shrink_0().child("•")).child(
-                                    div().truncate().child(sub_tail_str),
+                                    div().flex_1().min_w_0().truncate().child(sub_tail_str),
                                 )
                             }),
                     ),
@@ -4268,10 +4786,11 @@ impl GameVaultApp {
                 // Tabular metadata columns: size (right-aligned) + drive pill
                 el.child(
                     div()
-                        .w(px(68.))
+                        .w(px(74.))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(size_label.clone().unwrap_or_else(|| "—".to_string())),
@@ -4288,6 +4807,7 @@ impl GameVaultApp {
                                     .px_1()
                                     .rounded_sm()
                                     .bg(cx.theme().secondary)
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_xs()
                                     .font_medium()
                                     .text_color(cx.theme().muted_foreground)
@@ -4606,19 +5126,19 @@ impl GameVaultApp {
             .flex_col()
             .w(px(card_w))
             .flex_shrink_0()
-            .rounded_xl()
+            .rounded_2xl()
             .overflow_hidden()
             .cursor_pointer()
-            .border_1()
             .when(is_selected, |el| {
-                el.bg(cx.theme().list_active)
-                    .border_color(cx.theme().primary.opacity(0.65))
-                    .shadow_md()
+                el.bg(themes::accent_soft(cx.theme())).shadow_md()
             })
             .when(!is_selected, |el| {
                 el.bg(cx.theme().group_box)
-                    .border_color(themes::card_hairline_border(self.data.dark_mode))
-                    .hover(|s| s.bg(cx.theme().list_hover).shadow_sm())
+                    .shadow_xs()
+                    .hover(|s| {
+                        s.bg(themes::surface_card_hover(self.data.dark_mode, cx.theme()))
+                            .shadow_sm()
+                    })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(game_id.clone(), window, cx);
@@ -4787,7 +5307,8 @@ impl GameVaultApp {
                             .items_center()
                             .justify_between()
                             .gap_1()
-                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(11.))
                             .text_color(cx.theme().muted_foreground)
                             .child(match (has_update, remote_ver) {
                                 (true, Some(rv)) => div()
@@ -4804,7 +5325,7 @@ impl GameVaultApp {
                                     right.push(sz);
                                 }
                                 if show_drive_tag {
-                                    right.push(game.drive.clone());
+                                    right.push(game.drive.trim_end_matches(':').to_string());
                                 }
                                 div()
                                     .flex_shrink_0()
@@ -5508,9 +6029,19 @@ impl GameVaultApp {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.folder_path_input)),
+                    .h(px(32.))
+                    .px_2p5()
+                    .rounded_lg()
+                    .bg(themes::surface_well(self.data.dark_mode, cx.theme()))
+                    .child(
+                        Input::new(&self.folder_path_input)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             )
             .child(
                 Button::new("btn-add-folder-manual")
@@ -5613,7 +6144,10 @@ impl GameVaultApp {
                                                     div()
                                                         .text_sm()
                                                         .font_bold()
-                                                        .child(format!("Ổ {drv}")),
+                                                        .child(format!(
+                                                            "Ổ {}",
+                                                            drv.trim_end_matches(':')
+                                                        )),
                                                 )
                                                 .child(
                                                     div()
@@ -5798,6 +6332,7 @@ impl GameVaultApp {
                                         )
                                         .child(
                                             div()
+                                                .font_family(cx.theme().mono_font_family.clone())
                                                 .text_xs()
                                                 .truncate()
                                                 .text_color(if exists {
@@ -5934,9 +6469,9 @@ impl GameVaultApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            .gap_3()
                             .w_full()
-                            .max_w(px(1160.))
+                            .max_w(px(1280.))
                             .mx_auto()
                             .child(header)
                             .child(add_bar)
@@ -6238,9 +6773,9 @@ impl GameVaultApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            .gap_3()
                             .w_full()
-                            .max_w(px(1160.))
+                            .max_w(px(1280.))
                             .mx_auto()
                             .child(header)
                             .child(list_el)

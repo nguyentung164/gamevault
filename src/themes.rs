@@ -1,11 +1,46 @@
 #![allow(dead_code)]
 
-use crate::models::{ThemePreset, UiFont, clamp_ui_font_size};
+use crate::models::{StudioAccent, ThemePreset, UiFont, clamp_ui_font_size};
 use gpui_kit::component::{Colorize as _, Theme, ThemeColor, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, SharedString, Window, hsla, px, rgb, transparent_black};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+
+/// Monospace font matching FM27 Studio (`--font-mono`) for versions, shortcuts, telemetry & paths.
+pub const STUDIO_MONO_FONT: &str = "JetBrains Mono";
+
+const BUNDLED_FONTS: &[&[u8]] = &[
+    // Plus Jakarta Sans (FM27 Studio primary UI sans-serif, full Vietnamese diacritics)
+    include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/PlusJakartaSans-ExtraBold.ttf"),
+    // Inter (FM27 Studio secondary UI sans-serif, full Vietnamese diacritics)
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    // JetBrains Mono (FM27 Studio monospace font for version tags, Ctrl+K & telemetry)
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+];
+
+/// Register embedded static TTF fonts (Plus Jakarta Sans, Inter, JetBrains Mono) into GPUI's
+/// in-memory DirectWrite font collection so typography renders identically offline on every PC.
+pub fn register_bundled_fonts(cx: &App) {
+    let fonts: Vec<Cow<'static, [u8]>> = BUNDLED_FONTS
+        .iter()
+        .map(|bytes| Cow::Borrowed(*bytes))
+        .collect();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("GameVault: failed to register bundled fonts: {err:#}");
+    }
+}
 
 #[derive(Clone, Copy)]
 struct PaletteSpec {
@@ -34,40 +69,44 @@ fn hex(code: u32) -> Hsla {
     rgb(code).into()
 }
 
-fn palette_spec(preset: ThemePreset) -> Option<PaletteSpec> {
+fn palette_spec(preset: ThemePreset, accent: StudioAccent) -> Option<PaletteSpec> {
+    let (dark_acc, dark_acc_fg) = accent.dark_primary_hex();
+    let (light_acc, light_acc_fg) = accent.light_primary_hex();
     match preset {
+        // FM27 Studio Obsidian Slate Dark (Borderless Tonal Architecture)
         ThemePreset::DefaultDark => Some(PaletteSpec {
-            background: 0x1f1b24,
-            sidebar: 0x17141b,
-            group_box: 0x28232f,
-            secondary: 0x2c2634,
-            popover: 0x241f2b,
-            border: 0x362f40,
-            foreground: 0xf5f0eb,
-            muted_foreground: 0xa197ad,
-            primary: 0xfb923c,
-            primary_foreground: 0x1c1008,
-            success: 0x4ade80,
-            success_foreground: 0x052e16,
-            warning: 0xfbbf24,
-            warning_foreground: 0x1c1008,
-            danger: 0xf87171,
-            danger_foreground: 0x1c1008,
+            background: 0x13161d,
+            sidebar: 0x0d0f14,
+            group_box: 0x1a1e28,
+            secondary: 0x232937,
+            popover: 0x181c26,
+            border: 0x252b3b,
+            foreground: 0xf2f4f8,
+            muted_foreground: 0x959eb3,
+            primary: dark_acc,
+            primary_foreground: dark_acc_fg,
+            success: 0x22d36b,
+            success_foreground: 0x04150a,
+            warning: 0xf4b731,
+            warning_foreground: 0x1a1102,
+            danger: 0xff4d57,
+            danger_foreground: 0xffffff,
             info: 0x38bdf8,
             info_foreground: 0x082f49,
         }),
+        // FM27 Studio Porcelain Light (Borderless Tonal Architecture)
         ThemePreset::DefaultLight => Some(PaletteSpec {
-            background: 0xfaf8f5,
-            sidebar: 0xebe5dc,
+            background: 0xf3f5f9,
+            sidebar: 0xe7ebf2,
             group_box: 0xffffff,
-            secondary: 0xefeae2,
+            secondary: 0xe9edf5,
             popover: 0xffffff,
-            border: 0xe2dad0,
-            foreground: 0x1f1a17,
-            muted_foreground: 0x786f68,
-            primary: 0xea580c,
-            primary_foreground: 0xffffff,
-            success: 0x15803d,
+            border: 0xdde2ec,
+            foreground: 0x141720,
+            muted_foreground: 0x5a6378,
+            primary: light_acc,
+            primary_foreground: light_acc_fg,
+            success: 0x10a852,
             success_foreground: 0xffffff,
             warning: 0xd97706,
             warning_foreground: 0xffffff,
@@ -291,27 +330,19 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     let info_active = if is_dark { bg.blend(info.opacity(0.74)) } else { info.blend(fg.opacity(0.18)) };
 
     let list_even = if is_dark {
-        bg.blend(group_box.opacity(0.45))
+        group_box.blend(fg.opacity(0.022))
     } else {
-        group_box.blend(bg.opacity(0.35))
+        group_box.blend(fg.opacity(0.02))
     };
     let list_hover = if is_dark {
-        group_box.blend(fg.opacity(0.05))
+        group_box.blend(fg.opacity(0.055))
     } else {
-        bg.blend(secondary.opacity(0.65))
+        group_box.blend(fg.opacity(0.045))
     };
-    let list_active = if is_dark {
-        primary.opacity(0.18)
-    } else {
-        group_box
-    };
-    let list_active_border = primary.opacity(if is_dark { 0.72 } else { 0.45 });
+    let list_active = primary.opacity(if is_dark { 0.14 } else { 0.12 });
+    let list_active_border = transparent;
 
-    let sidebar_accent = if is_dark {
-        sidebar.blend(primary.opacity(0.18))
-    } else {
-        group_box
-    };
+    let sidebar_accent = secondary;
 
     // Core surfaces & typography
     c.background = bg;
@@ -404,26 +435,26 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     // Sidebar
     c.sidebar = sidebar;
     c.sidebar_foreground = fg;
-    c.sidebar_border = border;
+    c.sidebar_border = transparent;
     c.sidebar_accent = sidebar_accent;
     c.sidebar_accent_foreground = fg;
     c.sidebar_primary = primary;
     c.sidebar_primary_foreground = primary_fg;
 
-    // Chrome: TitleBar, StatusBar & Tabs
-    c.title_bar = sidebar;
-    c.title_bar_border = border;
+    // Chrome: TitleBar (lives on main canvas), StatusBar & Tabs
+    c.title_bar = bg;
+    c.title_bar_border = transparent;
     c.status_bar = sidebar;
-    c.status_bar_border = border;
-    c.tab_bar = sidebar;
-    c.tab_bar_segmented = group_box;
+    c.status_bar_border = transparent;
+    c.tab_bar = bg;
+    c.tab_bar_segmented = secondary;
     c.tab = transparent;
     c.tab_foreground = muted_fg;
     c.tab_active = group_box;
     c.tab_active_foreground = fg;
 
     // Lists & Tables
-    c.list = bg;
+    c.list = group_box;
     c.list_even = list_even;
     c.list_head = group_box;
     c.list_hover = list_hover;
@@ -431,7 +462,7 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     c.list_active_border = list_active_border;
     c.list_highlight_foreground = primary;
 
-    c.table = bg;
+    c.table = group_box;
     c.table_even = list_even;
     c.table_head = group_box;
     c.table_head_foreground = muted_fg;
@@ -440,7 +471,7 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     c.table_hover = list_hover;
     c.table_active = list_active;
     c.table_active_border = list_active_border;
-    c.table_row_border = border.opacity(0.7);
+    c.table_row_border = transparent;
 
     // Scrollbars, Selection, Links & Form controls
     c.scrollbar = transparent;
@@ -486,22 +517,74 @@ fn apply_palette_to_colors(c: &mut ThemeColor, p: PaletteSpec, is_dark: bool) {
     c.chart_grid = border.opacity(0.6);
 }
 
-/// Consistent subtle hairline border for elevated Bento cards (Linear/Raycast depth).
-pub fn card_hairline_border(is_dark: bool) -> Hsla {
+/// Borderless Tonal Surface Architecture (FM27 Studio zero-1px-border system).
+/// Cards and containers separate purely through tonal elevation + soft shadows.
+pub fn card_hairline_border(_is_dark: bool) -> Hsla {
+    transparent_black()
+}
+
+/// Recessed tonal well color (search inputs, segmented tracks, progress tracks, kbd chips).
+/// Mirrors FM27 Studio `--bg-well` (`#0f1218` dark / `#e5e9f1` light) for any theme preset.
+pub fn surface_well(is_dark: bool, theme: &ThemeColor) -> Hsla {
     if is_dark {
-        hsla(0., 0., 1.0, 0.075)
+        theme.background.blend(theme.sidebar.opacity(0.78))
     } else {
-        hsla(0., 0., 0.0, 0.08)
+        theme.background.blend(theme.sidebar.opacity(0.68))
     }
 }
 
-/// Apply one of GameVault's curated themes + selected UI font & font size to GPUI's global `Theme`.
+/// Elevated tonal surface hover state (FM27 Studio `--bg-elevated-hover`).
+pub fn surface_elevated_hover(is_dark: bool, theme: &ThemeColor) -> Hsla {
+    theme
+        .secondary
+        .blend(theme.foreground.opacity(if is_dark { 0.08 } else { 0.05 }))
+}
+
+/// Interactive card hover lift tint (FM27 Studio `--bg-card-hover`).
+pub fn surface_card_hover(is_dark: bool, theme: &ThemeColor) -> Hsla {
+    if is_dark {
+        theme.group_box.blend(theme.foreground.opacity(0.04))
+    } else {
+        theme.group_box.blend(theme.background.opacity(0.28))
+    }
+}
+
+/// Alternating zebra row tint (FM27 Studio `--bg-row-alt`).
+pub fn surface_row_alt(is_dark: bool) -> Hsla {
+    if is_dark {
+        hsla(0., 0., 1.0, 0.02)
+    } else {
+        hsla(0.62, 0.45, 0.11, 0.022)
+    }
+}
+
+/// Subtle row hover tint (FM27 Studio `--bg-row-hover`).
+pub fn surface_row_hover(is_dark: bool) -> Hsla {
+    if is_dark {
+        hsla(0., 0., 1.0, 0.05)
+    } else {
+        hsla(0.62, 0.45, 0.11, 0.05)
+    }
+}
+
+/// Soft accent wash (FM27 Studio `--accent-soft`).
+pub fn accent_soft(theme: &ThemeColor) -> Hsla {
+    theme.primary.opacity(0.13)
+}
+
+/// Subtle muted ink for section eyebrows & tertiary captions (FM27 Studio `--ink-muted`).
+pub fn muted_ink(theme: &ThemeColor) -> Hsla {
+    theme.muted_foreground.opacity(0.76)
+}
+
+/// Apply one of GameVault's curated themes + studio accent + UI font & font size to GPUI's global `Theme`.
 ///
 /// Resets clean dark/light base tokens via `Theme::change` first, then applies
 /// preset palette overrides, font family, and font size via `Theme::update` + `window.set_rem_size`
 /// so `Theme.colors`, `Theme.tokens`, and `rem`-based text sizes stay completely synchronized.
 pub fn apply_theme_preset(
     preset: ThemePreset,
+    accent: StudioAccent,
     ui_font: UiFont,
     font_size_px: f32,
     mut window: Option<&mut Window>,
@@ -517,15 +600,18 @@ pub fn apply_theme_preset(
     Theme::change(mode, window.as_deref_mut(), cx);
 
     let font_name = SharedString::from(ui_font.family_name());
-    if let Some(spec) = palette_spec(preset) {
+    let mono_name = SharedString::from(STUDIO_MONO_FONT);
+    if let Some(spec) = palette_spec(preset, accent) {
         Theme::update(cx, |theme| {
             apply_palette_to_colors(&mut theme.colors, spec, is_dark);
             theme.font_family = font_name;
+            theme.mono_font_family = mono_name;
             theme.font_size = px(clamped_size);
         });
     } else {
         Theme::update(cx, |theme| {
             theme.font_family = font_name;
+            theme.mono_font_family = mono_name;
             theme.font_size = px(clamped_size);
         });
     }
@@ -539,8 +625,10 @@ pub fn apply_theme_preset(
 /// Update only the active UI font family without resetting theme colors.
 pub fn apply_ui_font(ui_font: UiFont, cx: &mut App) {
     let font_name = SharedString::from(ui_font.family_name());
+    let mono_name = SharedString::from(STUDIO_MONO_FONT);
     Theme::update(cx, |theme| {
         theme.font_family = font_name;
+        theme.mono_font_family = mono_name;
     });
 }
 
@@ -559,8 +647,8 @@ pub fn apply_ui_font_size(font_size_px: f32, window: Option<&mut Window>, cx: &m
 /// Return `(background_preview, accent_preview)` colors for rendering theme selector pills.
 pub fn theme_swatch_color(preset: ThemePreset) -> (Hsla, Hsla) {
     match preset {
-        ThemePreset::DefaultDark => (hex(0x17141b), hex(0xfb923c)),
-        ThemePreset::DefaultLight => (hex(0xebe5dc), hex(0xea580c)),
+        ThemePreset::DefaultDark => (hex(0x0d0f14), hex(0x22d36b)),
+        ThemePreset::DefaultLight => (hex(0xe7ebf2), hex(0x10a852)),
         ThemePreset::CatppuccinMocha => (hex(0x1e1e2e), hex(0xcba6f7)),
         ThemePreset::CatppuccinLatte => (hex(0xe6e9ef), hex(0x8839ef)),
         ThemePreset::MatchaNight => (hex(0x1c2421), hex(0x86d4ac)),
@@ -570,6 +658,10 @@ pub fn theme_swatch_color(preset: ThemePreset) -> (Hsla, Hsla) {
         ThemePreset::Nord => (hex(0x2e3440), hex(0x88c0d0)),
         ThemePreset::SkyCloud => (hex(0xe0ecf7), hex(0x5086d4)),
     }
+}
+
+pub fn studio_accent_swatch(accent: StudioAccent) -> Hsla {
+    hex(accent.swatch_hex())
 }
 
 static DOMINANT_ACCENT_CACHE: OnceLock<Mutex<HashMap<PathBuf, Hsla>>> = OnceLock::new();
@@ -728,10 +820,23 @@ mod tests {
 
     #[test]
     fn preset_palettes_populate_exact_curated_tokens_and_derived_shades() {
+        let mut studio_dark = *ThemeColor::dark();
+        apply_palette_to_colors(
+            &mut studio_dark,
+            palette_spec(ThemePreset::DefaultDark, StudioAccent::Emerald).unwrap(),
+            true,
+        );
+        assert_eq!(studio_dark.sidebar, hex(0x0d0f14));
+        assert_eq!(studio_dark.background, hex(0x13161d));
+        assert_eq!(studio_dark.group_box, hex(0x1a1e28));
+        assert_eq!(studio_dark.secondary, hex(0x232937));
+        assert_eq!(studio_dark.primary, hex(0x22d36b));
+        assert_eq!(studio_dark.sidebar_accent, hex(0x232937));
+
         let mut mocha = *ThemeColor::dark();
         apply_palette_to_colors(
             &mut mocha,
-            palette_spec(ThemePreset::CatppuccinMocha).unwrap(),
+            palette_spec(ThemePreset::CatppuccinMocha, StudioAccent::Emerald).unwrap(),
             true,
         );
         assert_eq!(mocha.background, hex(0x1e1e2e));
@@ -750,22 +855,22 @@ mod tests {
         assert_ne!(mocha.sidebar_accent, mocha.sidebar);
         assert!(mocha.list_active.a > 0.0 && mocha.list_active.a <= 0.3);
 
-        let mut arc_warm = *ThemeColor::light();
+        let mut studio_light = *ThemeColor::light();
         apply_palette_to_colors(
-            &mut arc_warm,
-            palette_spec(ThemePreset::DefaultLight).unwrap(),
+            &mut studio_light,
+            palette_spec(ThemePreset::DefaultLight, StudioAccent::Emerald).unwrap(),
             false,
         );
-        assert_eq!(arc_warm.background, hex(0xfaf8f5));
-        assert_eq!(arc_warm.sidebar, hex(0xebe5dc));
-        assert_eq!(arc_warm.group_box, hex(0xffffff));
-        assert_eq!(arc_warm.primary, hex(0xea580c));
-        assert_eq!(arc_warm.sidebar_accent, hex(0xffffff));
+        assert_eq!(studio_light.background, hex(0xf3f5f9));
+        assert_eq!(studio_light.sidebar, hex(0xe7ebf2));
+        assert_eq!(studio_light.group_box, hex(0xffffff));
+        assert_eq!(studio_light.primary, hex(0x10a852));
+        assert_eq!(studio_light.sidebar_accent, hex(0xe9edf5));
 
         let mut matcha_night = *ThemeColor::dark();
         apply_palette_to_colors(
             &mut matcha_night,
-            palette_spec(ThemePreset::MatchaNight).unwrap(),
+            palette_spec(ThemePreset::MatchaNight, StudioAccent::Emerald).unwrap(),
             true,
         );
         assert_eq!(matcha_night.background, hex(0x1c2421));
@@ -779,7 +884,7 @@ mod tests {
         let mut sakura = *ThemeColor::dark();
         apply_palette_to_colors(
             &mut sakura,
-            palette_spec(ThemePreset::SakuraDusk).unwrap(),
+            palette_spec(ThemePreset::SakuraDusk, StudioAccent::Emerald).unwrap(),
             true,
         );
         assert_eq!(sakura.background, hex(0x221c24));
@@ -808,7 +913,11 @@ mod tests {
         );
 
         let mut nord = *ThemeColor::dark();
-        apply_palette_to_colors(&mut nord, palette_spec(ThemePreset::Nord).unwrap(), true);
+        apply_palette_to_colors(
+            &mut nord,
+            palette_spec(ThemePreset::Nord, StudioAccent::Emerald).unwrap(),
+            true,
+        );
         assert_eq!(nord.background, hex(0x2e3440));
         assert_eq!(nord.sidebar, hex(0x272c36));
         assert_eq!(nord.group_box, hex(0x3b4252));
@@ -822,11 +931,20 @@ mod tests {
         assert_eq!(ThemePreset::LIGHT.len(), 5);
         assert_eq!(ThemePreset::DARK.len(), 5);
         for preset in ThemePreset::ALL {
-            assert!(palette_spec(preset).is_some());
+            assert!(palette_spec(preset, StudioAccent::Emerald).is_some());
             assert_ne!(preset.is_dark(), preset.toggled_counterpart().is_dark());
             assert_eq!(preset.toggled_counterpart().toggled_counterpart(), preset);
         }
-        // Verify curated compact UI fonts are all distinct, non-empty, and font size clamping works
+        // Verify curated UI fonts (FM27 Studio Plus Jakarta Sans default + Inter + system fonts)
+        assert_eq!(UiFont::default(), UiFont::PlusJakartaSans);
+        assert_eq!(UiFont::PlusJakartaSans.family_name(), "Plus Jakarta Sans");
+        assert_eq!(UiFont::Inter.family_name(), "Inter");
+        assert_eq!(STUDIO_MONO_FONT, "JetBrains Mono");
+        assert_eq!(BUNDLED_FONTS.len(), 13);
+        for bytes in BUNDLED_FONTS {
+            assert!(bytes.len() > 16_000, "bundled font payload looks truncated");
+            assert_eq!(&bytes[0..4], &[0x00, 0x01, 0x00, 0x00], "expected TrueType sfnt header");
+        }
         let mut font_names = std::collections::HashSet::new();
         for f in UiFont::ALL {
             assert!(!f.family_name().is_empty());

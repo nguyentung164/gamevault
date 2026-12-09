@@ -26,7 +26,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 impl GameVaultApp {
-    // ── Theme Presets, UI Font & Font Size (#11) ────────────────────────────
+    // ── Theme Presets, Studio Accent, UI Font & Font Size (#11) ─────────────
     pub fn apply_theme_preset_ui(
         &mut self,
         preset: ThemePreset,
@@ -37,6 +37,7 @@ impl GameVaultApp {
         self.data.dark_mode = preset.is_dark();
         themes::apply_theme_preset(
             preset,
+            self.data.studio_accent,
             self.data.ui_font,
             self.data.ui_font_size_px,
             Some(window),
@@ -44,6 +45,45 @@ impl GameVaultApp {
         );
         self.persist();
         cx.notify();
+    }
+
+    pub fn apply_studio_accent_ui(
+        &mut self,
+        accent: crate::models::StudioAccent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.data.studio_accent = accent;
+        let target_preset = if self.data.dark_mode {
+            ThemePreset::DefaultDark
+        } else {
+            ThemePreset::DefaultLight
+        };
+        self.data.theme_preset = target_preset;
+        themes::apply_theme_preset(
+            target_preset,
+            accent,
+            self.data.ui_font,
+            self.data.ui_font_size_px,
+            Some(window),
+            cx,
+        );
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn set_studio_dark_mode_ui(
+        &mut self,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preset = if dark {
+            ThemePreset::DefaultDark
+        } else {
+            ThemePreset::DefaultLight
+        };
+        self.apply_theme_preset_ui(preset, window, cx);
     }
 
     pub fn apply_ui_font_ui(
@@ -74,6 +114,7 @@ impl GameVaultApp {
 
     // ── Command Palette & Quick-Fill Overlays (#12, #14) ────────────────────
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_menu_open = false;
         self.command_palette_open = true;
         self.command_palette_query.clear();
         self.command_palette_selected = 0;
@@ -99,7 +140,9 @@ impl GameVaultApp {
     }
 
     pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_menu_open = false;
         self.command_palette_open = false;
+        self.viethoa_ai_drawer_open = false;
         self.quick_version_game_id = None;
         self.steam_picker_game_id = None;
         if !matches!(self.app_update_state, AppUpdateUiState::Installing { .. }) {

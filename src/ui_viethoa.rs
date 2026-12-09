@@ -54,16 +54,14 @@ fn source_short_label(source: VietHoaSource) -> &'static str {
     }
 }
 
-fn viethoa_card(cx: &Context<GameVaultApp>, dark: bool) -> gpui_kit::Div {
+fn viethoa_card(cx: &Context<GameVaultApp>, _dark: bool) -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
         .gap_3()
         .p_4()
-        .rounded_xl()
+        .rounded_2xl()
         .bg(cx.theme().group_box)
-        .border_1()
-        .border_color(card_hairline_border(dark))
         .shadow_xs()
 }
 
@@ -290,7 +288,7 @@ impl GameVaultApp {
                 .text_color(cx.theme().muted_foreground),
             );
 
-        // ── 3 clear sub-tabs ──
+        // ── 3 clear sub-tabs (FM27 Studio recessed surface-well segmented bar) ──
         let tabs = div()
             .flex()
             .flex_row()
@@ -299,7 +297,7 @@ impl GameVaultApp {
             .gap_0p5()
             .p_0p5()
             .rounded_xl()
-            .bg(cx.theme().secondary.opacity(0.85))
+            .bg(crate::themes::surface_well(dark, cx.theme()))
             .child(
                 Button::new("vh-tab-search")
                     .small()
@@ -1116,98 +1114,132 @@ impl GameVaultApp {
                         .child(
                             div()
                                 .flex()
-                                .flex_row()
-                                .flex_wrap()
+                                .flex_col()
                                 .gap_2()
-                                .children(suggested_games.iter().enumerate().map(
-                                    |(idx, (gid, short, full))| {
-                                        let gid_search = gid.clone();
-                                        let gid_studio = gid.clone();
-                                        let thumb = game_by_id.get(gid.as_str()).copied();
+                                .children(suggested_games.chunks(3).enumerate().map(
+                                    |(row_i, row)| {
+                                        let missing = 3usize.saturating_sub(row.len());
                                         div()
-                                            .id(SharedString::from(format!("vh-land-game-{idx}")))
                                             .flex()
                                             .flex_row()
-                                            .items_center()
-                                            .gap_2p5()
-                                            .flex_1()
-                                            .min_w(px(280.))
-                                            .p_2()
-                                            .rounded_lg()
-                                            .bg(cx.theme().secondary.opacity(0.45))
-                                            .border_1()
-                                            .border_color(card_hairline_border(dark))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(cx.theme().list_hover))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_viethoa_for_game(
-                                                    gid_search.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(match thumb {
-                                                Some(g) => render_game_mini_banner(g, 64.0, 36.0, cx),
-                                                None => div()
-                                                    .w(px(64.))
-                                                    .h(px(36.))
-                                                    .flex_shrink_0()
-                                                    .rounded_md()
-                                                    .bg(cx.theme().secondary)
-                                                    .into_any_element(),
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_semibold()
-                                                            .truncate()
-                                                            .child(short.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(
-                                                                cx.theme().muted_foreground,
-                                                            )
-                                                            .truncate()
-                                                            .child(if full.chars().count() > 28 {
-                                                                full.clone()
-                                                            } else {
-                                                                "Bấm để tìm trên 5 kho".to_string()
-                                                            }),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                        cx.stop_propagation()
-                                                    })
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "vh-land-studio-{idx}"
+                                            .gap_2()
+                                            .w_full()
+                                            .children(row.iter().enumerate().map(
+                                                |(col_i, (gid, short, full))| {
+                                                    let idx = row_i * 3 + col_i;
+                                                    let gid_search = gid.clone();
+                                                    let gid_studio = gid.clone();
+                                                    let thumb =
+                                                        game_by_id.get(gid.as_str()).copied();
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "vh-land-game-{idx}"
                                                         )))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::Palette)
-                                                        .label("Tự dịch")
-                                                        .tooltip("Mở Studio Tự Việt hóa cho game này")
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2p5()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .p_2()
+                                                        .rounded_xl()
+                                                        .bg(crate::themes::surface_well(
+                                                            dark,
+                                                            cx.theme(),
+                                                        ))
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(cx.theme().secondary))
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
-                                                                this.open_viethoa_tech_for_game(
-                                                                    gid_studio.clone(),
+                                                                this.open_viethoa_for_game(
+                                                                    gid_search.clone(),
                                                                     window,
                                                                     cx,
                                                                 );
                                                             },
-                                                        )),
-                                                    ),
+                                                        ))
+                                                        .child(match thumb {
+                                                            Some(g) => render_game_mini_banner(
+                                                                g, 64.0, 36.0, cx,
+                                                            ),
+                                                            None => div()
+                                                                .w(px(64.))
+                                                                .h(px(36.))
+                                                                .flex_shrink_0()
+                                                                .rounded_md()
+                                                                .bg(cx.theme().secondary)
+                                                                .into_any_element(),
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .min_w_0()
+                                                                .flex_1()
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_semibold()
+                                                                        .truncate()
+                                                                        .child(short.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .muted_foreground,
+                                                                        )
+                                                                        .truncate()
+                                                                        .child(
+                                                                            if full.chars().count()
+                                                                                > 28
+                                                                            {
+                                                                                full.clone()
+                                                                            } else {
+                                                                                "Bấm để tìm trên 5 kho"
+                                                                                    .to_string()
+                                                                            },
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
+                                                                        cx.stop_propagation()
+                                                                    },
+                                                                )
+                                                                .child(
+                                                                    Button::new(
+                                                                        SharedString::from(format!(
+                                                                            "vh-land-studio-{idx}"
+                                                                        )),
+                                                                    )
+                                                                    .ghost()
+                                                                    .xsmall()
+                                                                    .icon(IconName::Palette)
+                                                                    .label("Tự dịch")
+                                                                    .tooltip(
+                                                                        "Mở Studio Tự Việt hóa cho game này",
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.open_viethoa_tech_for_game(
+                                                                                gid_studio.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                                ),
+                                                        )
+                                                },
+                                            ))
+                                            .children(
+                                                (0..missing).map(|_| div().flex_1().min_w_0()),
                                             )
                                     },
                                 )),

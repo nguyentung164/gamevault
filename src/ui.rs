@@ -30,7 +30,7 @@ use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Render,
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, hsla, prelude::FluentBuilder as _,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _,
 };
 use rayon::prelude::*;
 use reqwest::Client;
@@ -293,6 +293,8 @@ pub struct GameVaultApp {
     pub cleaner_enabled_kinds: HashSet<JunkKind>,
     pub cleaner_drive_filter: Option<String>,
     pub hero_featured_index: usize,
+    pub dashboard_audit_filter: u8,
+    pub theme_menu_open: bool,
     pub toast_message: Option<(ToastTone, String, u64)>,
     pub toast_seq: u64,
     pub status_filter: StatusFilter,
@@ -528,7 +530,7 @@ impl GameVaultApp {
         });
         let viethoa_tech_search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Lọc nhanh game theo tên hoặc engine trong Tech Lab...")
+                .placeholder("Lọc tên game hoặc engine...")
         });
         let web_prompt_response_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -739,6 +741,8 @@ impl GameVaultApp {
             .collect(),
             cleaner_drive_filter: None,
             hero_featured_index: 0,
+            dashboard_audit_filter: 0,
+            theme_menu_open: false,
             toast_message: None,
             toast_seq: 0,
             status_filter: StatusFilter::All,
@@ -1347,11 +1351,9 @@ impl GameVaultApp {
                 .gap_2p5()
                 .px_3p5()
                 .py_2p5()
-                .rounded_xl()
+                .rounded_2xl()
                 .bg(cx.theme().popover)
-                .border_1()
-                .border_color(accent.opacity(0.55))
-                .shadow_lg()
+                .shadow_xl()
                 .child(
                     gpui_kit::component::Icon::new(icon)
                         .small()
@@ -1543,6 +1545,7 @@ impl GameVaultApp {
             .update(cx, |s, cx| s.set_value(notes_val, window, cx));
     }
 
+    #[allow(dead_code)]
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.data.theme_preset.toggled_counterpart();
         self.apply_theme_preset_ui(next, window, cx);
@@ -2626,6 +2629,15 @@ impl Render for GameVaultApp {
                 },
             )
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if this.command_palette_open
+                    || this.quick_version_game_id.is_some()
+                    || this.steam_picker_game_id.is_some()
+                    || this.app_update_modal_open
+                    || this.uninstall_modal.is_some()
+                {
+                    return;
+                }
+                this.theme_menu_open = false;
                 if !matches!(this.active_tab, ActiveTab::Library | ActiveTab::Updates) {
                     this.active_tab = ActiveTab::Library;
                     cx.notify();
@@ -2633,13 +2645,24 @@ impl Render for GameVaultApp {
                 this.search_input.update(cx, |s, cx| s.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                if this.uninstall_modal.is_some() {
+                    return;
+                }
                 this.open_command_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
-                if this.command_palette_open
+                let can_close_uninstall = this.uninstall_modal.is_some()
+                    && !matches!(
+                        this.uninstall_modal,
+                        Some(UninstallModalState::Executing { .. })
+                    );
+                if this.theme_menu_open
+                    || this.command_palette_open
                     || this.quick_version_game_id.is_some()
                     || this.steam_picker_game_id.is_some()
                     || this.app_update_modal_open
+                    || can_close_uninstall
+                    || this.viethoa_ai_drawer_open
                 {
                     this.close_overlays(window, cx);
                 } else {
@@ -2654,9 +2677,13 @@ impl Render for GameVaultApp {
             }))
             .on_action(cx.listener(|this, _: &SelectPrevGame, window, cx| {
                 if window.has_focused_input(cx)
+                    || this.theme_menu_open
                     || this.command_palette_open
+                    || this.quick_version_game_id.is_some()
                     || this.steam_picker_game_id.is_some()
                     || this.app_update_modal_open
+                    || this.uninstall_modal.is_some()
+                    || this.viethoa_ai_drawer_open
                 {
                     cx.propagate();
                     return;
@@ -2665,9 +2692,13 @@ impl Render for GameVaultApp {
             }))
             .on_action(cx.listener(|this, _: &SelectNextGame, window, cx| {
                 if window.has_focused_input(cx)
+                    || this.theme_menu_open
                     || this.command_palette_open
+                    || this.quick_version_game_id.is_some()
                     || this.steam_picker_game_id.is_some()
                     || this.app_update_modal_open
+                    || this.uninstall_modal.is_some()
+                    || this.viethoa_ai_drawer_open
                 {
                     cx.propagate();
                     return;
@@ -2676,9 +2707,13 @@ impl Render for GameVaultApp {
             }))
             .on_action(cx.listener(|this, _: &LaunchSelectedGame, window, cx| {
                 if window.has_focused_input(cx)
+                    || this.theme_menu_open
                     || this.command_palette_open
+                    || this.quick_version_game_id.is_some()
                     || this.steam_picker_game_id.is_some()
                     || this.app_update_modal_open
+                    || this.uninstall_modal.is_some()
+                    || this.viethoa_ai_drawer_open
                 {
                     cx.propagate();
                     return;
@@ -2691,80 +2726,44 @@ impl Render for GameVaultApp {
                     this.launch_game(id, window, cx);
                 }
             }))
+            // FM27 Studio Full-Bleed 2-Column Tonal Architecture (Zero 1px Borders!)
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
+            .overflow_hidden()
             .font_family(cx.theme().font_family.clone())
-            .bg(cx.theme().sidebar)
+            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_titlebar(window, cx))
+            .child(self.render_sidebar(window, cx))
             .child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.render_sidebar(window, cx))
-                    .child(
-                        // Arc Warm Sheet: floating rounded paper inset inside the cozy tinted outer frame
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .pr_2p5()
-                            .pb_2p5()
-                            .pt_0p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .h_full()
-                                    .min_w_0()
-                                    .rounded_2xl()
-                                    .bg(cx.theme().background)
-                                    .border_t_1()
-                                    .border_color(if self.data.dark_mode {
-                                        hsla(0., 0., 1.0, 0.08)
-                                    } else {
-                                        hsla(0., 0., 1.0, 0.78)
-                                    })
-                                    .shadow_md()
-                                    .overflow_hidden()
-                                    .when_some(
-                                        self.render_progress_strip(window, cx),
-                                        |el, bar| el.child(bar),
-                                    )
-                                    .child(match self.active_tab {
-                                        ActiveTab::Dashboard => {
-                                            self.render_dashboard_view(window, cx)
-                                        }
-                                        ActiveTab::Library | ActiveTab::Updates => {
-                                            self.render_library_workspace(window, cx)
-                                        }
-                                        ActiveTab::History => {
-                                            self.render_history_view(window, cx)
-                                        }
-                                        ActiveTab::VietHoa => {
-                                            self.render_viethoa_view(window, cx)
-                                        }
-                                        ActiveTab::Cleaner => {
-                                            self.render_cleaner_view(window, cx)
-                                        }
-                                        ActiveTab::Folders => {
-                                            self.render_folders_view(window, cx)
-                                        }
-                                        ActiveTab::Sites => self.render_sites_view(window, cx),
-                                        ActiveTab::Settings => {
-                                            self.render_settings_view(window, cx)
-                                        }
-                                    }),
-                            ),
-                    ),
+                    .h_full()
+                    .min_w_0()
+                    .bg(cx.theme().background)
+                    .overflow_hidden()
+                    .child(self.render_titlebar(window, cx))
+                    .when_some(self.render_progress_strip(window, cx), |el, bar| {
+                        el.child(bar)
+                    })
+                    .child(match self.active_tab {
+                        ActiveTab::Dashboard => self.render_dashboard_view(window, cx),
+                        ActiveTab::Library | ActiveTab::Updates => {
+                            self.render_library_workspace(window, cx)
+                        }
+                        ActiveTab::History => self.render_history_view(window, cx),
+                        ActiveTab::VietHoa => self.render_viethoa_view(window, cx),
+                        ActiveTab::Cleaner => self.render_cleaner_view(window, cx),
+                        ActiveTab::Folders => self.render_folders_view(window, cx),
+                        ActiveTab::Sites => self.render_sites_view(window, cx),
+                        ActiveTab::Settings => self.render_settings_view(window, cx),
+                    }),
             )
+            .when_some(self.render_theme_popover(window, cx), |el, pop| {
+                el.child(pop)
+            })
             .when_some(self.render_command_palette(window, cx), |el, overlay| {
                 el.child(overlay)
             })

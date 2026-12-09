@@ -124,7 +124,7 @@ impl GameVaultApp {
             .w_full()
             .min_w_0()
             .child(
-                // Compact 4-Tab Strip — always a single line (never wraps, even at 368px Inspector width)
+                // Compact 4-Tab Strip — recessed surface-well track (exact FM27 Studio segmented bar)
                 div()
                     .flex()
                     .flex_row()
@@ -134,9 +134,7 @@ impl GameVaultApp {
                     .gap_0p5()
                     .p_1()
                     .rounded_xl()
-                    .bg(cx.theme().background.opacity(0.7))
-                    .border_1()
-                    .border_color(themes::card_hairline_border(self.data.dark_mode))
+                    .bg(cx.theme().background)
                     .children(tabs.into_iter().enumerate().map(
                         |(idx, (tab, label, icon, badge))| {
                             let is_active = active_tab == tab;
@@ -163,7 +161,7 @@ impl GameVaultApp {
                                 })
                                 .when(!is_active, |el| {
                                     el.text_color(cx.theme().muted_foreground).hover(|s| {
-                                        s.bg(cx.theme().group_box.opacity(0.65))
+                                        s.bg(themes::surface_row_hover(self.data.dark_mode))
                                             .text_color(cx.theme().foreground)
                                     })
                                 })
@@ -518,6 +516,7 @@ impl GameVaultApp {
                     .child(
                         div()
                             .min_w_0()
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_sm()
                             .font_bold()
                             .text_color(cx.theme().foreground)
@@ -558,6 +557,7 @@ impl GameVaultApp {
                                 } else {
                                     cx.theme().secondary
                                 })
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_sm()
                                 .font_bold()
                                 .text_color(if is_update {
@@ -3006,6 +3006,7 @@ impl GameVaultApp {
                                             .text_xs()
                                             .child(
                                                 div()
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(from_str),
                                             )
@@ -3016,6 +3017,7 @@ impl GameVaultApp {
                                             )
                                             .child(
                                                 div()
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .font_semibold()
                                                     .text_color(cx.theme().success)
                                                     .child(entry.to_version),
@@ -3036,6 +3038,7 @@ impl GameVaultApp {
                                             )
                                             .child(
                                                 div()
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(time_str),
@@ -3081,7 +3084,10 @@ impl GameVaultApp {
         let active_sort_dir = self.data.sort_dir;
         // Top-level table lives in a height-bounded viewport → header stays pinned while the body scrolls.
         let sticky_header = show_drive_col;
-        let hairline = themes::card_hairline_border(self.data.dark_mode);
+        let dark = self.data.dark_mode;
+        let row_alt = themes::surface_row_alt(dark);
+        let row_hover = themes::surface_row_hover(dark);
+        let well = themes::surface_well(dark, cx.theme());
 
         let header = div()
                     .flex()
@@ -3092,12 +3098,10 @@ impl GameVaultApp {
                     .h(px(36.))
                     .pl_3()
                     .pr(px(24.))
-                    .bg(cx.theme().secondary.opacity(0.8))
-                    .border_b_1()
-                    .border_color(hairline)
+                    .bg(well.opacity(0.65))
                     .text_xs()
                     .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(themes::muted_ink(cx.theme()))
                     .child(
                         div()
                             .w(px(28.))
@@ -3232,12 +3236,16 @@ impl GameVaultApp {
                                             .bg(if is_resizing_this {
                                                 cx.theme().primary
                                             } else {
-                                                cx.theme().border.opacity(0.75)
+                                                cx.theme().muted_foreground.opacity(0.22)
                                             }),
                                     ),
                             )
                     }));
 
+        let hover_row_bg = cx.theme().group_box.blend(row_hover);
+        let alt_row_bg = cx.theme().group_box.blend(row_alt);
+        let base_row_bg = cx.theme().group_box;
+        let active_row_bg = themes::accent_soft(cx.theme());
         let rows: Vec<AnyElement> = games.into_iter().enumerate().map(|(idx, game)| {
                 let is_selected = self.selected_game_id.as_deref() == Some(game.id.as_str());
                 let is_bulk_checked = self.selected_bulk_ids.contains(&game.id);
@@ -3252,11 +3260,11 @@ impl GameVaultApp {
                 let gid_bulk = game.id.clone();
 
                 let row_bg = if is_selected {
-                    cx.theme().list_active
+                    active_row_bg
                 } else if idx % 2 == 1 {
-                    cx.theme().secondary.opacity(0.32)
+                    alt_row_bg
                 } else {
-                    cx.theme().group_box
+                    base_row_bg
                 };
 
                 div()
@@ -3272,7 +3280,7 @@ impl GameVaultApp {
                     .cursor_pointer()
                     .bg(row_bg)
                     .when(!is_selected, |el| {
-                        el.hover(|s| s.bg(cx.theme().list_hover))
+                        el.hover(move |s| s.bg(hover_row_bg))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_game(gid_select.clone(), window, cx);
@@ -3320,12 +3328,10 @@ impl GameVaultApp {
             .flex_col()
             .w_full()
             .min_w(px(total_table_w))
-            .rounded_xl()
+            .rounded_2xl()
             .shadow_xs()
             .overflow_hidden()
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(hairline);
+            .bg(cx.theme().group_box);
 
         if sticky_header {
             // Sticky header: the header row sits outside the vertical scroll area, so it never moves
@@ -3402,6 +3408,7 @@ impl GameVaultApp {
                         .py_0p5()
                         .rounded_md()
                         .bg(cx.theme().secondary.opacity(0.85))
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_xs()
                         .font_semibold()
                         .text_color(cx.theme().muted_foreground)
@@ -3419,6 +3426,7 @@ impl GameVaultApp {
                     .pr_4()
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_right()
                     .text_color(cx.theme().muted_foreground)
@@ -3446,6 +3454,7 @@ impl GameVaultApp {
                             .px_1p5()
                             .py_0p5()
                             .rounded_md()
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .font_medium()
                             .text_color(if game.effective_version().is_some() {
@@ -3477,6 +3486,7 @@ impl GameVaultApp {
                     .pr_2()
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .truncate()
                     .when(matches!(game.status, UpdateStatus::UpdateAvailable), |el| {
@@ -3510,6 +3520,7 @@ impl GameVaultApp {
                     .pr_2()
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .truncate()
                     .when(newer_than_install, |el| {
@@ -3568,6 +3579,7 @@ impl GameVaultApp {
                     .child(
                         div()
                             .flex_shrink_0()
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .text_color(if off.matched_web_version {
                                 cx.theme().foreground
@@ -3613,6 +3625,7 @@ impl GameVaultApp {
                     .pr_2()
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .truncate()

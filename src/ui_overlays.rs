@@ -1,8 +1,8 @@
 use crate::app_updater;
 use crate::link_tools::COMMON_ALL_HOSTS;
 use crate::models::{
-    GameEntry, ThemePreset, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFont, UpdateStatus, ViewMode,
-    clamp_ui_font_size, format_bytes,
+    GameEntry, StudioAccent, ThemePreset, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFont,
+    UpdateStatus, ViewMode, clamp_ui_font_size, format_bytes,
 };
 use crate::themes::{card_hairline_border, theme_swatch_color};
 use crate::ui::{ActiveTab, AppUpdateUiState, GameVaultApp, SettingsSection};
@@ -224,12 +224,13 @@ impl GameVaultApp {
         let cmd_offset = if games_first { matched_games.len() } else { 0 };
         let game_offset = if games_first { 0 } else { matched_commands.len() };
 
+        let dark = self.data.dark_mode;
         let modal = div()
             .w_full()
             .max_w(px(600.))
             .bg(cx.theme().popover)
             .rounded_2xl()
-            .shadow_lg()
+            .shadow_2xl()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -259,52 +260,57 @@ impl GameVaultApp {
                     _ => {}
                 }
             }))
-            // Top search bar
+            // Top search bar (recessed FM27 Studio surface-well bar, zero 1px border)
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3p5()
-                    .py_2p5()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Icon::new(IconName::Search)
-                            .small()
-                            .text_color(cx.theme().muted_foreground),
-                    )
+                    .p_2p5()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .bg(crate::themes::surface_well(dark, cx.theme()))
                             .child(
-                                Input::new(&self.command_palette_input)
-                                    .appearance(false)
-                                    .bordered(false),
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Input::new(&self.command_palette_input)
+                                            .appearance(false)
+                                            .bordered(false),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(cx.theme().secondary)
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Esc"),
+                            )
+                            .child(
+                                Button::new("cp-close-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .tooltip("Đóng (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_overlays(window, cx);
+                                    })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(cx.theme().secondary)
-                            .text_xs()
-                            .font_medium()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Esc"),
-                    )
-                    .child(
-                        Button::new("cp-close-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Đóng (Esc)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_overlays(window, cx);
-                            })),
                     ),
             )
             // Scrollable results body with explicit height + ScrollHandle + native vertical scrollbar
@@ -454,19 +460,23 @@ impl GameVaultApp {
         let query_folded = fold_vietnamese(&query);
         let searching = !query_folded.is_empty();
 
-        // ── Unified PageHeader (56px): single "Cài đặt" title + subtitle · settings search ──
+        // ── Unified FM27 Studio Settings Header (borderless tonal bar + recessed search well) ──
         let page_header = div()
             .w_full()
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(hairline)
+            .px_5()
+            .pt_3()
+            .pb_1()
             .child(
                 div()
                     .w_full()
-                    .max_w(px(1160.))
+                    .max_w(px(1280.))
                     .mx_auto()
-                    .h(px(56.))
-                    .px_5()
+                    .px_4()
+                    .py_3()
+                    .rounded_2xl()
+                    .bg(cx.theme().group_box)
+                    .shadow_xs()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -482,38 +492,48 @@ impl GameVaultApp {
                                     .text_base()
                                     .font_bold()
                                     .text_color(cx.theme().foreground)
-                                    .child("Cài đặt"),
+                                    .child("Cài đặt Studio"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .truncate()
-                                    .child("Giao diện, tải xuống, quét thư viện, khay hệ thống và cập nhật ứng dụng"),
+                                    .child("Giao diện, màu nhấn, tải xuống, quét thư viện, khay hệ thống và cập nhật ứng dụng"),
                             ),
                     )
                     .child(
-                        div().w(px(300.)).flex_shrink_0().child(
-                            Input::new(&self.settings_search_input)
-                                .small()
-                                .cleanable(true)
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .xsmall()
-                                        .text_color(cx.theme().muted_foreground),
-                                ),
-                        ),
+                        div()
+                            .w(px(300.))
+                            .h(px(32.))
+                            .px_2p5()
+                            .rounded_lg()
+                            .bg(crate::themes::surface_well(self.data.dark_mode, cx.theme()))
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(
+                                Input::new(&self.settings_search_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .xsmall()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            ),
                     ),
             );
 
-        // ── Left column: fixed section index (pill bar 3px primary on the active item) ──
+        // ── Left column: fixed section index (FM27 Studio tonal elevated active pill, no left bar) ──
         let nav = div()
             .flex()
             .flex_col()
             .gap_0p5()
-            .w(px(190.))
+            .w(px(196.))
             .flex_shrink_0()
-            .pt_4()
+            .pt_3()
             .children(SettingsSection::ALL.into_iter().enumerate().map(|(idx, section)| {
                 let is_active = !searching && section == active_section;
                 let match_count = if searching {
@@ -526,45 +546,32 @@ impl GameVaultApp {
                 };
                 div()
                     .id(SharedString::from(format!("settings-nav-{idx}")))
-                    .relative()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
+                    .gap_2p5()
                     .h(px(32.))
-                    .pl_3()
-                    .pr_2()
+                    .px_2p5()
                     .rounded_lg()
                     .cursor_pointer()
-                    .text_sm()
+                    .text_xs()
                     .when(is_active, |el| {
-                        el.bg(cx.theme().primary.opacity(0.14))
+                        el.bg(cx.theme().secondary)
                             .text_color(cx.theme().foreground)
                             .font_semibold()
                     })
                     .when(!is_active, |el| {
                         el.text_color(cx.theme().muted_foreground).hover(|s| {
-                            s.bg(cx.theme().list_hover).text_color(cx.theme().foreground)
+                            s.bg(crate::themes::surface_row_hover(self.data.dark_mode))
+                                .text_color(cx.theme().foreground)
                         })
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_nav_select_section(section, window, cx);
                     }))
-                    .when(is_active, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(7.))
-                                .w(px(3.))
-                                .h(px(18.))
-                                .rounded_full()
-                                .bg(cx.theme().primary),
-                        )
-                    })
                     .child(
                         Icon::new(settings_section_icon(section))
-                            .small()
+                            .xsmall()
                             .flex_shrink_0()
                             .text_color(if is_active {
                                 cx.theme().primary
@@ -578,8 +585,9 @@ impl GameVaultApp {
                             div()
                                 .flex_shrink_0()
                                 .px_1p5()
+                                .py_0p5()
                                 .rounded_full()
-                                .bg(cx.theme().primary.opacity(0.14))
+                                .bg(crate::themes::accent_soft(cx.theme()))
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(cx.theme().primary)
@@ -762,12 +770,12 @@ impl GameVaultApp {
                     div()
                         .h_full()
                         .w_full()
-                        .max_w(px(1160.))
+                        .max_w(px(1280.))
                         .mx_auto()
                         .px_5()
                         .flex()
                         .flex_row()
-                        .gap_6()
+                        .gap_5()
                         .child(nav)
                         .child(
                             div()
@@ -825,7 +833,7 @@ impl GameVaultApp {
                     .count();
                 let sample = self.data.games.first().cloned();
                 let caption = format!(
-                    "Dữ liệu thật từ thư viện của bạn • {} • {} • {}px",
+                    "Dữ liệu thật từ thư viện • {} • {} + JetBrains Mono • {}px",
                     self.data.theme_preset.label(),
                     self.data.ui_font.label(),
                     clamp_ui_font_size(self.data.ui_font_size_px) as u32
@@ -864,6 +872,7 @@ impl GameVaultApp {
                                     )
                                     .child(
                                         div()
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .truncate()
@@ -907,60 +916,51 @@ impl GameVaultApp {
                     .flex_row()
                     .w_full()
                     .h(px(136.))
-                    .rounded_xl()
+                    .rounded_2xl()
                     .overflow_hidden()
                     .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(hairline)
                     .child(
                         div()
-                            .w(px(128.))
+                            .w(px(132.))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
                             .flex_col()
                             .gap_0p5()
                             .p_2()
-                            .bg(cx.theme().secondary.opacity(0.55))
-                            .border_r_1()
-                            .border_color(hairline)
+                            .bg(cx.theme().sidebar)
                             .children(
                                 [
-                                    ("Thư viện", IconName::LayoutDashboard, true),
-                                    ("Cập nhật", IconName::Bell, false),
+                                    ("Tổng quan", IconName::ChartPie, false),
+                                    ("Tất cả game", IconName::LayoutDashboard, true),
                                     ("Cài đặt", IconName::Settings, false),
                                 ]
                                 .into_iter()
                                 .map(|(lbl, icon, active)| {
                                     div()
-                                        .relative()
                                         .flex()
                                         .flex_row()
                                         .items_center()
                                         .gap_1p5()
-                                        .h(px(24.))
+                                        .h(px(26.))
                                         .px_2()
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .text_xs()
                                         .when(active, |el| {
-                                            el.bg(cx.theme().primary.opacity(0.14))
+                                            el.bg(cx.theme().secondary)
                                                 .font_semibold()
                                                 .text_color(cx.theme().foreground)
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .left_0()
-                                                        .top(px(6.))
-                                                        .w(px(3.))
-                                                        .h(px(12.))
-                                                        .rounded_full()
-                                                        .bg(cx.theme().primary),
-                                                )
                                         })
                                         .when(!active, |el| {
                                             el.text_color(cx.theme().muted_foreground)
                                         })
-                                        .child(Icon::new(icon).xsmall())
+                                        .child(
+                                            Icon::new(icon).xsmall().text_color(if active {
+                                                cx.theme().primary
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            }),
+                                        )
                                         .child(lbl)
                                 }),
                             ),
@@ -1004,133 +1004,206 @@ impl GameVaultApp {
 
             SettingsItem::Theme => {
                 let current_preset = self.data.theme_preset;
-                let body = div().flex().flex_col().gap_2().children(
-                    [
-                        ("Sáng", IconName::Sun, &ThemePreset::LIGHT[..]),
-                        ("Tối", IconName::Moon, &ThemePreset::DARK[..]),
-                    ]
-                    .into_iter()
-                    .map(|(title, icon, presets)| {
+                let current_accent = self.data.studio_accent;
+                let is_studio = matches!(
+                    current_preset,
+                    ThemePreset::DefaultDark | ThemePreset::DefaultLight
+                );
+                let accent_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .pb_1()
+                    .child(
                         div()
+                            .w(px(52.))
+                            .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap_3()
-                            .child(
+                            .gap_1p5()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Icon::new(IconName::Palette).xsmall())
+                            .child("Nhấn"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .flex_1()
+                            .children(StudioAccent::ALL.into_iter().map(|acc| {
+                                let selected = is_studio && current_accent == acc;
+                                let swatch = crate::themes::studio_accent_swatch(acc);
                                 div()
-                                    .w(px(52.))
-                                    .flex_shrink_0()
+                                    .id(SharedString::from(format!("settings-accent-{acc:?}")))
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(Icon::new(icon).xsmall())
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
                                     .gap_2()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .children(presets.iter().copied().map(|preset| {
-                                        let is_active = current_preset == preset;
-                                        let (bg_col, accent_col) = theme_swatch_color(preset);
-                                        let card_col = theme_card_preview_color(preset);
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "settings-theme-{preset:?}"
-                                            )))
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_1p5()
-                                            .p_1p5()
-                                            .rounded_lg()
-                                            .cursor_pointer()
-                                            .border_1()
-                                            .when(is_active, |el| {
-                                                el.bg(cx.theme().primary.opacity(0.12))
-                                                    .border_color(cx.theme().primary.opacity(0.8))
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .when(selected, |el| {
+                                        el.bg(crate::themes::accent_soft(cx.theme()))
+                                            .text_color(cx.theme().primary)
+                                            .font_semibold()
+                                    })
+                                    .when(!selected, |el| {
+                                        el.bg(cx.theme().secondary)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .hover(|s| {
+                                                s.bg(crate::themes::surface_elevated_hover(
+                                                    self.data.dark_mode,
+                                                    cx.theme(),
+                                                ))
+                                                .text_color(cx.theme().foreground)
                                             })
-                                            .when(!is_active, |el| {
-                                                el.bg(cx.theme().secondary.opacity(0.45))
-                                                    .border_color(hairline)
-                                                    .hover(|s| s.bg(cx.theme().list_hover))
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.apply_theme_preset_ui(preset, window, cx);
-                                            }))
-                                            .child(
-                                                div()
-                                                    .h(px(26.))
-                                                    .w_full()
-                                                    .rounded_md()
-                                                    .bg(bg_col)
-                                                    .border_1()
-                                                    .border_color(hairline)
-                                                    .px_1p5()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .gap_1()
-                                                            .child(render_mini_swatch(card_col, cx))
-                                                            .child(render_mini_swatch(accent_col, cx)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .h(px(6.))
-                                                            .w(px(16.))
-                                                            .rounded_full()
-                                                            .bg(accent_col),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_1()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_medium()
-                                                            .truncate()
-                                                            .text_color(if is_active {
-                                                                cx.theme().primary
-                                                            } else {
-                                                                cx.theme().foreground
-                                                            })
-                                                            .child(preset.label()),
-                                                    )
-                                                    .when(is_active, |el| {
-                                                        el.child(
-                                                            Icon::new(IconName::CircleCheck)
-                                                                .xsmall()
-                                                                .text_color(cx.theme().primary),
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.apply_studio_accent_ui(acc, window, cx);
+                                    }))
+                                    .child(div().size(px(12.)).rounded_full().bg(swatch))
+                                    .child(acc.label())
+                            })),
+                    );
+
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(accent_row)
+                    .children(
+                        [
+                            ("Sáng", IconName::Sun, &ThemePreset::LIGHT[..]),
+                            ("Tối", IconName::Moon, &ThemePreset::DARK[..]),
+                        ]
+                        .into_iter()
+                        .map(|(title, icon, presets)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(px(52.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(Icon::new(icon).xsmall())
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .children(presets.iter().copied().map(|preset| {
+                                            let is_active = current_preset == preset;
+                                            let (bg_col, accent_col) = theme_swatch_color(preset);
+                                            let card_col = theme_card_preview_color(preset);
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "settings-theme-{preset:?}"
+                                                )))
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1p5()
+                                                .p_1p5()
+                                                .rounded_xl()
+                                                .cursor_pointer()
+                                                .when(is_active, |el| {
+                                                    el.bg(crate::themes::accent_soft(cx.theme()))
+                                                })
+                                                .when(!is_active, |el| {
+                                                    el.bg(crate::themes::surface_well(
+                                                        self.data.dark_mode,
+                                                        cx.theme(),
+                                                    ))
+                                                    .hover(|s| s.bg(cx.theme().secondary))
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.apply_theme_preset_ui(preset, window, cx);
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .h(px(26.))
+                                                        .w_full()
+                                                        .rounded_lg()
+                                                        .bg(bg_col)
+                                                        .px_1p5()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .child(render_mini_swatch(card_col, cx))
+                                                                .child(render_mini_swatch(accent_col, cx)),
                                                         )
-                                                    }),
-                                            )
-                                    })),
-                            )
-                    }),
-                );
+                                                        .child(
+                                                            div()
+                                                                .h(px(6.))
+                                                                .w(px(16.))
+                                                                .rounded_full()
+                                                                .bg(accent_col),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_1()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .truncate()
+                                                                .text_color(if is_active {
+                                                                    cx.theme().primary
+                                                                } else {
+                                                                    cx.theme().foreground
+                                                                })
+                                                                .child(preset.label()),
+                                                        )
+                                                        .when(is_active, |el| {
+                                                            el.child(
+                                                                Icon::new(IconName::CircleCheck)
+                                                                    .xsmall()
+                                                                    .text_color(cx.theme().primary),
+                                                            )
+                                                        }),
+                                                )
+                                        })),
+                                )
+                        }),
+                    );
                 settings_block(
-                    "Chủ đề màu",
-                    "5 theme sáng và 5 theme tối — áp dụng ngay cho toàn bộ ứng dụng.",
+                    "Chủ đề màu & Màu nhấn Studio",
+                    "Studio Obsidian / Porcelain với 4 màu nhấn (Emerald, Sapphire, Gold, Crimson) cùng 8 chủ đề bổ sung.",
                     None,
                     body,
                     cx,
@@ -1139,8 +1212,8 @@ impl GameVaultApp {
 
             SettingsItem::Font => {
                 let current_font = self.data.ui_font;
-                let sample_text = format!("Thư viện • {games_len} game • Tiếng Việt");
-                let body = div().flex().flex_col().gap_2().children(UiFont::ALL.chunks(3).map(|row| {
+                let sample_text = format!("Thư viện • {games_len} game • Tiếng Việt có dấu");
+                let body = div().flex().flex_col().gap_2().children(UiFont::ALL.chunks(2).map(|row| {
                     div()
                         .flex()
                         .flex_row()
@@ -1158,17 +1231,17 @@ impl GameVaultApp {
                                 .gap_1()
                                 .px_3()
                                 .py_2()
-                                .rounded_lg()
+                                .rounded_xl()
                                 .cursor_pointer()
-                                .border_1()
                                 .when(is_active, |el| {
-                                    el.bg(cx.theme().primary.opacity(0.12))
-                                        .border_color(cx.theme().primary.opacity(0.8))
+                                    el.bg(crate::themes::accent_soft(cx.theme()))
                                 })
                                 .when(!is_active, |el| {
-                                    el.bg(cx.theme().secondary.opacity(0.45))
-                                        .border_color(hairline)
-                                        .hover(|s| s.bg(cx.theme().list_hover))
+                                    el.bg(crate::themes::surface_well(
+                                        self.data.dark_mode,
+                                        cx.theme(),
+                                    ))
+                                    .hover(|s| s.bg(cx.theme().secondary))
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.apply_ui_font_ui(font_opt, window, cx);
@@ -1231,7 +1304,7 @@ impl GameVaultApp {
                 }));
                 settings_block(
                     "Font chữ",
-                    "Font hiện đại, hiển thị rõ nét tiếng Việt có dấu.",
+                    "Chuẩn FM27 Studio: Plus Jakarta Sans + JetBrains Mono (tích hợp sẵn, đầy đủ tiếng Việt có dấu).",
                     None,
                     body,
                     cx,
@@ -1384,6 +1457,7 @@ impl GameVaultApp {
                                 .justify_center()
                                 .py_0p5()
                                 .rounded_md()
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_xs()
                                 .font_semibold()
                                 .when(ranked && idx < 3, |el| {
@@ -1919,6 +1993,7 @@ impl GameVaultApp {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_sm()
                                             .font_semibold()
                                             .child(format!("v{}", app_updater::CURRENT_VERSION)),
@@ -1928,6 +2003,7 @@ impl GameVaultApp {
                                             .px_2()
                                             .rounded_full()
                                             .bg(cx.theme().secondary)
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format!(
@@ -2048,6 +2124,7 @@ impl GameVaultApp {
                                             .bg(cx.theme().secondary)
                                             .border_1()
                                             .border_color(hairline)
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_xs()
                                             .font_semibold()
                                             .text_color(cx.theme().muted_foreground)
@@ -2246,6 +2323,7 @@ impl GameVaultApp {
                             )
                             .child(
                                 div()
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_xs()
                                     .font_semibold()
                                     .truncate()
@@ -2280,6 +2358,7 @@ impl GameVaultApp {
                             )
                             .child(
                                 div()
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_xs()
                                     .font_semibold()
                                     .when(remote_ver.is_some(), |el| {
@@ -2783,12 +2862,13 @@ impl GameVaultApp {
         let size_str = (rel.asset_size > 0).then(|| format_bytes(rel.asset_size));
         let has_sha256 = rel.sha256_url.is_some();
 
+        let dark = self.data.dark_mode;
         let modal = div()
             .w_full()
             .max_w(px(560.))
             .bg(cx.theme().popover)
             .rounded_2xl()
-            .shadow_lg()
+            .shadow_2xl()
             .p_5()
             .flex()
             .flex_col()
@@ -2841,6 +2921,7 @@ impl GameVaultApp {
                                             .items_center()
                                             .flex_wrap()
                                             .gap_1p5()
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format!("v{}", app_updater::CURRENT_VERSION))
@@ -2890,6 +2971,7 @@ impl GameVaultApp {
                             .py_0p5()
                             .rounded_full()
                             .bg(cx.theme().secondary)
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(Icon::new(IconName::File).xsmall())
@@ -2948,9 +3030,7 @@ impl GameVaultApp {
                             .w_full()
                             .max_h(px(230.))
                             .rounded_xl()
-                            .bg(cx.theme().secondary.opacity(0.55))
-                            .border_1()
-                            .border_color(cx.theme().border.opacity(0.45))
+                            .bg(crate::themes::surface_well(dark, cx.theme()))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -3021,9 +3101,7 @@ impl GameVaultApp {
                         .gap_1p5()
                         .p_3()
                         .rounded_xl()
-                        .bg(cx.theme().primary.opacity(0.10))
-                        .border_1()
-                        .border_color(cx.theme().primary.opacity(0.3))
+                        .bg(crate::themes::accent_soft(cx.theme()))
                         .child(
                             div()
                                 .flex()
@@ -3045,6 +3123,7 @@ impl GameVaultApp {
                                 )
                                 .child(
                                     div()
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .text_xs()
                                         .font_semibold()
                                         .text_color(cx.theme().foreground)
@@ -3099,8 +3178,6 @@ impl GameVaultApp {
                     .flex_wrap()
                     .gap_2()
                     .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border.opacity(0.45))
                     .child(
                         div()
                             .flex()
@@ -3553,6 +3630,7 @@ fn render_palette_command_row(
                             .py_0p5()
                             .rounded_md()
                             .bg(cx.theme().secondary)
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(key),
@@ -3565,6 +3643,7 @@ fn render_palette_command_row(
                             .py_0p5()
                             .rounded_md()
                             .bg(cx.theme().primary.opacity(0.16))
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .font_semibold()
                             .text_color(cx.theme().primary)
@@ -3668,6 +3747,7 @@ fn render_palette_game_row(
                         .flex_shrink_0()
                         .child(
                             div()
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("{drive} • {version}")),
@@ -3750,8 +3830,8 @@ fn settings_card(
 
 fn theme_card_preview_color(preset: ThemePreset) -> Hsla {
     match preset {
-        ThemePreset::DefaultDark => rgb(0x28232f).into(),
-        ThemePreset::DefaultLight => rgb(0xfaf8f5).into(),
+        ThemePreset::DefaultDark => rgb(0x1a1e28).into(),
+        ThemePreset::DefaultLight => rgb(0xffffff).into(),
         ThemePreset::CatppuccinMocha => rgb(0x313244).into(),
         ThemePreset::CatppuccinLatte => rgb(0xffffff).into(),
         ThemePreset::MatchaNight => rgb(0x25302c).into(),
@@ -3991,25 +4071,19 @@ fn settings_section_desc(section: SettingsSection) -> &'static str {
 /// Card that stacks settings entries with hairline dividers between them.
 fn settings_group_card(
     items: Vec<AnyElement>,
-    hairline: Hsla,
+    _hairline: Hsla,
     cx: &Context<GameVaultApp>,
 ) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .w_full()
-        .rounded_xl()
+        .gap_1()
+        .rounded_2xl()
         .bg(cx.theme().group_box)
-        .border_1()
-        .border_color(hairline)
         .shadow_xs()
         .overflow_hidden()
-        .children(items.into_iter().enumerate().map(|(idx, item)| {
-            div()
-                .w_full()
-                .when(idx > 0, |d| d.border_t_1().border_color(hairline))
-                .child(item)
-        }))
+        .children(items.into_iter().map(|item| div().w_full().child(item)))
         .into_any_element()
 }
 

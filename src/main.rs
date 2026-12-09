@@ -64,6 +64,7 @@ fn main() {
         initial_data.theme_preset = models::ThemePreset::DefaultLight;
     }
     let initial_preset = initial_data.theme_preset;
+    let initial_accent = initial_data.studio_accent;
     let initial_font = initial_data.ui_font;
     let initial_font_size = models::clamp_ui_font_size(initial_data.ui_font_size_px);
 
@@ -71,6 +72,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            themes::register_bundled_fonts(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-f", ui::FocusSearch, None),
                 KeyBinding::new("ctrl-k", ui::OpenCommandPalette, None),
@@ -82,7 +84,14 @@ fn main() {
                 KeyBinding::new("enter", ui::LaunchSelectedGame, Some("GameVault")),
             ]);
 
-            themes::apply_theme_preset(initial_preset, initial_font, initial_font_size, None, cx);
+            themes::apply_theme_preset(
+                initial_preset,
+                initial_accent,
+                initial_font,
+                initial_font_size,
+                None,
+                cx,
+            );
 
             let bounds = if cfg!(debug_assertions) && std::env::var_os("GAMEVAULT_SHOT_TOUR").is_some() {
                 Bounds::centered(None, size(px(1440.), px(900.)), cx)
