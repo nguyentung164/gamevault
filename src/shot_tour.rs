@@ -142,17 +142,49 @@ pub fn maybe_start_shot_tour(
             .timer(Duration::from_millis(1800))
             .await;
 
-        let update_preview_only = std::env::var("GAMEVAULT_SHOT_UPDATE_PREVIEW")
+        let logo_preview_only = std::env::var("GAMEVAULT_SHOT_LOGO_PREVIEW")
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
-        let extra_only = std::env::var("GAMEVAULT_SHOT_EXTRA_ONLY")
-            .map(|v| v.trim() == "1")
-            .unwrap_or(false);
-        let include_extra = !update_preview_only
+        let update_preview_only = !logo_preview_only
+            && std::env::var("GAMEVAULT_SHOT_UPDATE_PREVIEW")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false);
+        let extra_only = !logo_preview_only
+            && std::env::var("GAMEVAULT_SHOT_EXTRA_ONLY")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false);
+        let include_extra = !logo_preview_only
+            && !update_preview_only
             && (extra_only
                 || std::env::var("GAMEVAULT_SHOT_EXTRA")
                     .map(|v| v.trim() == "1")
                     .unwrap_or(false));
+
+        if logo_preview_only {
+            let _ = this.update(cx, |app, cx| {
+                app.active_tab = ActiveTab::Dashboard;
+                app.sidebar_collapsed_override = Some(false);
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_millis(550)).await;
+            run_capture_bg(cx, script_path.clone(), out_dir.clone(), pid, "logo_01_dashboard.png").await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.sidebar_collapsed_override = Some(true);
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_millis(450)).await;
+            run_capture_bg(cx, script_path.clone(), out_dir.clone(), pid, "logo_02_compact_rail.png").await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.sidebar_collapsed_override = Some(false);
+                app.active_tab = ActiveTab::Settings;
+                app.settings_section = SettingsSection::About;
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_millis(450)).await;
+            run_capture_bg(cx, script_path.clone(), out_dir.clone(), pid, "logo_03_about.png").await;
+        }
 
         if update_preview_only {
             let demo_release = AppReleaseInfo {
@@ -212,7 +244,7 @@ pub fn maybe_start_shot_tour(
             run_capture_bg(cx, script_path.clone(), out_dir.clone(), pid, "upd_03_modal_downloading.png").await;
         }
 
-        if !extra_only && !update_preview_only {
+        if !extra_only && !update_preview_only && !logo_preview_only {
         // 1. Dashboard
         let _ = this.update(cx, |app, cx| {
             app.active_tab = ActiveTab::Dashboard;

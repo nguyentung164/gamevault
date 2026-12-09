@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/gamevault-logo.png" alt="GameVault Logo" width="96" />
+</p>
+
 # GameVault
 
 Fast multi-drive PC Game Library Manager & Multi-Site Update Tracker built with **Rust** and **GPUI** (`gpui-kit`).

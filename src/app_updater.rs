@@ -523,9 +523,9 @@ fn verify_windows_pe_binary(exe_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Perform same-volume atomic replacement of `target_exe` with `downloaded_exe`,
-/// with automatic rollback if the final rename fails.
-pub fn replace_executable_atomically(target_exe: &Path, downloaded_exe: &Path) -> Result<PathBuf> {
+/// Stage `downloaded_exe` next to `target_exe` as `<exe_name>.new` so write permissions and
+/// same-volume NTFS atomic rename are verified BEFORE closing the running app.
+pub fn stage_update_next_to_exe(target_exe: &Path, downloaded_exe: &Path) -> Result<PathBuf> {
     let exe_dir = target_exe
         .parent()
         .ok_or_else(|| anyhow!("Không xác định được thư mục chứa GameVault.exe"))?;
@@ -534,8 +534,6 @@ pub fn replace_executable_atomically(target_exe: &Path, downloaded_exe: &Path) -
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("Tên file thực thi không hợp lệ"))?;
 
-    // Step 1: Copy into the SAME directory/volume as the running executable first.
-    // This verifies write permission & avoids cross-drive rename errors BEFORE touching live exe.
     let staged_new = exe_dir.join(format!("{exe_name}.new"));
     let _ = fs::remove_file(&staged_new);
     fs::copy(downloaded_exe, &staged_new).map_err(|err| {
@@ -548,6 +546,23 @@ pub fn replace_executable_atomically(target_exe: &Path, downloaded_exe: &Path) -
             anyhow!("Không sao chép được bản cập nhật vào thư mục ứng dụng: {err}")
         }
     })?;
+    Ok(staged_new)
+}
+
+/// Perform same-volume atomic replacement of `target_exe` with `downloaded_exe`,
+/// with automatic rollback if the final rename fails.
+#[allow(dead_code)]
+pub fn replace_executable_atomically(target_exe: &Path, downloaded_exe: &Path) -> Result<PathBuf> {
+    let exe_dir = target_exe
+        .parent()
+        .ok_or_else(|| anyhow!("Không xác định được thư mục chứa GameVault.exe"))?;
+    let exe_name = target_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("Tên file thực thi không hợp lệ"))?;
+
+    // Step 1: Copy into the SAME directory/volume as the running executable first.
+    let staged_new = stage_update_next_to_exe(target_exe, downloaded_exe)?;
 
     // Step 2: Prepare backup path for the currently running binary.
     let mut backup_old = exe_dir.join(format!("{exe_name}.old"));
@@ -579,35 +594,226 @@ pub fn replace_executable_atomically(target_exe: &Path, downloaded_exe: &Path) -
     Ok(backup_old)
 }
 
-/// Apply the verified downloaded executable to the currently running binary and spawn the new process.
-/// The caller should drop TrayController, persist app state, and call `cx.quit()` right after `Ok(())`.
+#[cfg(windows)]
+const WINDOWS_UPDATER_SCRIPT: &str = r#"param(
+    [int]$ParentPid = 0,
+    [Parameter(Mandatory = $true)][string]$TargetExe,
+    [Parameter(Mandatory = $true)][string]$StagedNew,
+    [string]$DownloadCache = "",
+    [switch]$NoRelaunch
+)
+
+$ErrorActionPreference = "Stop"
+
+function Wait-ForProcessExit([int]$TargetPid, [int]$GraceMs, [int]$ForceAfterMs) {
+    if ($TargetPid -le 0) { return }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $GraceMs) {
+        try {
+            $p = Get-Process -Id $TargetPid -ErrorAction Stop
+            if ($p.HasExited) { return }
+            if ($sw.ElapsedMilliseconds -ge $ForceAfterMs) {
+                try { Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue } catch {}
+            }
+        } catch {
+            return
+        }
+        Start-Sleep -Milliseconds 120
+    }
+}
+
+# 1. Wait until the initiating GameVault process (and its taskbar/tray icons) fully exits.
+Wait-ForProcessExit -TargetPid $ParentPid -GraceMs 7000 -ForceAfterMs 3000
+
+# 2. Close any OTHER lingering GameVault instances locking the exact same TargetExe (e.g. hidden in System Tray).
+$normTarget = [System.IO.Path]::GetFullPath($TargetExe).ToLowerInvariant()
+$baseName = [System.IO.Path]::GetFileNameWithoutExtension($TargetExe)
+try {
+    $siblings = Get-Process -Name $baseName -ErrorAction SilentlyContinue
+    foreach ($proc in $siblings) {
+        if ($proc.Id -eq $PID) { continue }
+        $procPath = $null
+        try { $procPath = $proc.MainModule.FileName } catch {}
+        if (-not $procPath) {
+            try {
+                $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)" -ErrorAction SilentlyContinue
+                $procPath = $cim.ExecutablePath
+            } catch {}
+        }
+        if ($procPath -and ([System.IO.Path]::GetFullPath($procPath).ToLowerInvariant() -eq $normTarget)) {
+            try { $null = $proc.CloseMainWindow() } catch {}
+            Wait-ForProcessExit -TargetPid $proc.Id -GraceMs 2500 -ForceAfterMs 1200
+        }
+    }
+} catch {}
+
+# Brief settle for Windows Explorer / Taskbar icon handles to release.
+Start-Sleep -Milliseconds 250
+
+# 3. Retry atomic swap (rides out transient Explorer / Taskbar / Defender locks cleanly).
+$exeDir = [System.IO.Path]::GetDirectoryName($TargetExe)
+$exeName = [System.IO.Path]::GetFileName($TargetExe)
+$swapped = $false
+$lastError = ""
+
+for ($attempt = 0; $attempt -lt 45; $attempt++) {
+    $backupOld = Join-Path $exeDir "$exeName.old"
+    if (Test-Path -LiteralPath $backupOld) {
+        try { Remove-Item -LiteralPath $backupOld -Force -ErrorAction Stop } catch {
+            $backupOld = Join-Path $exeDir ("{0}.old.{1}" -f $exeName, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        }
+    }
+
+    $movedOld = $false
+    try {
+        if (Test-Path -LiteralPath $TargetExe) {
+            [System.IO.File]::Move($TargetExe, $backupOld)
+            $movedOld = $true
+        }
+        [System.IO.File]::Move($StagedNew, $TargetExe)
+        $swapped = $true
+        # Clean up backup immediately now that zero processes hold TargetExe.
+        if ($movedOld -and (Test-Path -LiteralPath $backupOld)) {
+            try { Remove-Item -LiteralPath $backupOld -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        break
+    } catch {
+        $lastError = $_.Exception.Message
+        if ($movedOld -and (Test-Path -LiteralPath $backupOld) -and (-not (Test-Path -LiteralPath $TargetExe))) {
+            try { [System.IO.File]::Move($backupOld, $TargetExe) } catch {}
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+if ($DownloadCache -and (Test-Path -LiteralPath $DownloadCache)) {
+    try { Remove-Item -LiteralPath $DownloadCache -Force -ErrorAction SilentlyContinue } catch {}
+}
+
+if (-not $swapped) {
+    try {
+        $errLog = Join-Path (Split-Path -Parent $PSCommandPath) "update_error.log"
+        Set-Content -LiteralPath $errLog -Value ("[{0}] Swap failed: {1}" -f (Get-Date -Format o), $lastError) -Encoding UTF8
+    } catch {}
+    try {
+        if (Test-Path -LiteralPath $StagedNew) {
+            Remove-Item -LiteralPath $StagedNew -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+    if (-not $NoRelaunch) {
+        try {
+            Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+            [System.Windows.MessageBox]::Show(
+                "Không thể thay thế GameVault.exe vì file vẫn đang bị tiến trình khác giữ khóa.`n`nChi tiết: $lastError`n`nGameVault sẽ mở lại phiên bản hiện tại.",
+                "GameVault — Lỗi cập nhật",
+                [System.Windows.MessageBoxButton]::OK,
+                [System.Windows.MessageBoxImage]::Warning
+            ) | Out-Null
+        } catch {}
+        if (Test-Path -LiteralPath $TargetExe) {
+            Start-Process -FilePath $TargetExe -WorkingDirectory $exeDir
+        }
+    }
+    try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}
+    exit 1
+}
+
+# 4. Relaunch the updated GameVault binary cleanly!
+if (-not $NoRelaunch -and (Test-Path -LiteralPath $TargetExe)) {
+    try {
+        Start-Process -FilePath $TargetExe -WorkingDirectory $exeDir
+    } catch {}
+}
+
+# 5. Self-clean helper script.
+try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}
+exit 0
+"#;
+
+#[cfg(windows)]
+fn write_windows_updater_script(script_path: &Path) -> Result<()> {
+    if let Some(parent) = script_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Không tạo được thư mục {}", parent.display()))?;
+    }
+    // Prepend UTF-8 BOM so Windows PowerShell 5.1 decodes Vietnamese strings & Unicode paths cleanly.
+    let mut bytes = Vec::with_capacity(3 + WINDOWS_UPDATER_SCRIPT.len());
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(WINDOWS_UPDATER_SCRIPT.as_bytes());
+    fs::write(script_path, bytes)
+        .with_context(|| format!("Không ghi được script cập nhật {}", script_path.display()))?;
+    Ok(())
+}
+
+/// Apply the verified downloaded executable to the currently running binary and relaunch cleanly.
+///
+/// On Windows, stages `<exe>.new` right next to `current_exe` (verifying write permissions up front),
+/// then launches a detached hidden helper that waits for the current process (and any lingering
+/// tray/taskbar sibling instance) to exit completely before performing a retry-backed atomic swap
+/// and relaunching the updated binary.
 pub fn apply_update_and_relaunch(downloaded_exe: &Path) -> Result<()> {
     let current_exe = std::env::current_exe()
         .context("Không xác định được đường dẫn GameVault.exe hiện tại")?;
-    let exe_dir = current_exe
-        .parent()
-        .ok_or_else(|| anyhow!("Không xác định được thư mục ứng dụng"))?;
 
-    replace_executable_atomically(&current_exe, downloaded_exe)?;
-
-    // Clean up cached download (best effort)
-    let _ = fs::remove_file(downloaded_exe);
-
-    // Spawn the updated binary detached so it continues running after we exit
-    let mut cmd = Command::new(&current_exe);
-    cmd.current_dir(exe_dir);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+
+        let staged_new = stage_update_next_to_exe(&current_exe, downloaded_exe)?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let script_path = updates_cache_dir().join(format!("apply_update_{stamp}.ps1"));
+        write_windows_updater_script(&script_path)?;
+
+        let pid = std::process::id().to_string();
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .arg("-ParentPid")
+        .arg(&pid)
+        .arg("-TargetExe")
+        .arg(&current_exe)
+        .arg("-StagedNew")
+        .arg(&staged_new)
+        .arg("-DownloadCache")
+        .arg(downloaded_exe)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+
+        cmd.spawn().map_err(|err| {
+            let _ = fs::remove_file(&staged_new);
+            let _ = fs::remove_file(&script_path);
+            anyhow!("Không thể khởi chạy tiến trình hoàn tất cập nhật: {err}")
+        })?;
+
+        Ok(())
     }
 
-    cmd.spawn()
-        .context("Đã thay thế bản mới nhưng không thể tự mở lại GameVault. Hãy mở lại GameVault thủ công.")?;
-
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let exe_dir = current_exe
+            .parent()
+            .ok_or_else(|| anyhow!("Không xác định được thư mục ứng dụng"))?;
+        replace_executable_atomically(&current_exe, downloaded_exe)?;
+        let _ = fs::remove_file(downloaded_exe);
+        Command::new(&current_exe)
+            .current_dir(exe_dir)
+            .spawn()
+            .context("Đã thay thế bản mới nhưng không thể tự mở lại GameVault. Hãy mở lại GameVault thủ công.")?;
+        Ok(())
+    }
 }
 
 /// Remove `.old` / `.new` leftovers next to `GameVault.exe` and clean stale update downloads.
@@ -722,6 +928,80 @@ mod tests {
         let backup = replace_executable_atomically(&target, &downloaded).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"NEW_BINARY_DATA");
         assert_eq!(fs::read(&backup).unwrap(), b"OLD_BINARY_DATA");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deferred_helper_waits_for_exclusive_lock_release_and_swaps_atomically() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::process::CommandExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "gamevault_deferred_updater_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        let target = base.join("GameVault.exe");
+        let downloaded = base.join("downloaded.exe");
+        let script = base.join("apply_update.ps1");
+        fs::write(&target, b"OLD_VERSION_1_3_0").unwrap();
+        fs::write(&downloaded, b"NEW_VERSION_1_4_1").unwrap();
+
+        let staged_new = stage_update_next_to_exe(&target, &downloaded).unwrap();
+        write_windows_updater_script(&script).unwrap();
+
+        // Hold an exclusive lock (share_mode = 0) on target.exe for 800ms to simulate
+        // Windows Explorer / Taskbar / Tray icon or Defender briefly holding the file open.
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script)
+            .arg("-ParentPid")
+            .arg("0")
+            .arg("-TargetExe")
+            .arg(&target)
+            .arg("-StagedNew")
+            .arg(&staged_new)
+            .arg("-DownloadCache")
+            .arg(&downloaded)
+            .arg("-NoRelaunch")
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap();
+
+        std::thread::sleep(Duration::from_millis(800));
+        drop(lock_file);
+
+        let status = child.wait().unwrap();
+        assert!(status.success(), "updater helper should succeed once lock clears");
+        assert_eq!(fs::read(&target).unwrap(), b"NEW_VERSION_1_4_1");
+        assert!(!staged_new.exists(), "staged .new file should be consumed");
+        assert!(!downloaded.exists(), "download cache should be removed");
+        assert!(
+            !base.join("GameVault.exe.old").exists(),
+            "old backup should be deleted after swap"
+        );
+        assert!(!script.exists(), "helper script should self-clean");
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, black, div, point, prelude::FluentBuilder as _, px, rgb,
+    StyledImage as _, Window, black, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 
 #[derive(Clone, Copy)]
@@ -2160,6 +2160,75 @@ impl GameVaultApp {
                         div()
                             .flex()
                             .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .p_2p5()
+                            .rounded_xl()
+                            .bg(crate::themes::surface_well(self.data.dark_mode, cx.theme()))
+                            .child(
+                                gpui_kit::img(crate::themes::app_logo_image())
+                                    .size(px(44.))
+                                    .object_fit(gpui_kit::ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .text_base()
+                                                    .font_bold()
+                                                    .child(
+                                                        div()
+                                                            .text_color(cx.theme().foreground)
+                                                            .child("Game"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(cx.theme().primary)
+                                                            .child("Vault"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_md()
+                                                    .bg(cx.theme().secondary)
+                                                    .font_family(
+                                                        cx.theme().mono_font_family.clone(),
+                                                    )
+                                                    .text_xs()
+                                                    .font_semibold()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!(
+                                                        "v{}",
+                                                        app_updater::CURRENT_VERSION
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Fast multi-drive PC Game Library Manager & Multi-Site Update Tracker"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
                             .gap_2()
                             .children(stats.into_iter().map(|(lbl, val)| {
                                 div()
@@ -2170,10 +2239,11 @@ impl GameVaultApp {
                                     .min_w_0()
                                     .px_3()
                                     .py_2()
-                                    .rounded_lg()
-                                    .bg(cx.theme().secondary.opacity(0.5))
-                                    .border_1()
-                                    .border_color(hairline)
+                                    .rounded_xl()
+                                    .bg(crate::themes::surface_well(
+                                        self.data.dark_mode,
+                                        cx.theme(),
+                                    ))
                                     .child(
                                         div()
                                             .text_xs()
@@ -2183,6 +2253,7 @@ impl GameVaultApp {
                                     )
                                     .child(
                                         div()
+                                            .font_family(cx.theme().mono_font_family.clone())
                                             .text_sm()
                                             .font_semibold()
                                             .text_color(cx.theme().foreground)

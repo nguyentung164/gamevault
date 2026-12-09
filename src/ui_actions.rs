@@ -2926,18 +2926,31 @@ impl GameVaultApp {
                                 };
                                 app.data.skipped_app_version = None;
                                 app.persist();
-                                // Drop tray icon cleanly before replacing & spawning updated exe
+                                // Hide main window (removes Taskbar icon immediately) and synchronously
+                                // remove the System Tray icon BEFORE launching the deferred swap helper.
                                 app.force_quit = true;
+                                if let Some(tray) = app.tray_controller.as_ref() {
+                                    tray.hide_main_window();
+                                }
                                 app.tray_controller = None;
                                 cx.notify();
 
                                 match app_updater::apply_update_and_relaunch(&staged_exe_path) {
                                     Ok(()) => {
                                         cx.quit();
+                                        // Safety net: ensure process exits cleanly so the detached
+                                        // updater helper can swap GameVault.exe without delay.
+                                        std::thread::spawn(|| {
+                                            std::thread::sleep(std::time::Duration::from_millis(350));
+                                            std::process::exit(0);
+                                        });
                                     }
                                     Err(err) => {
                                         app.force_quit = false;
                                         app.init_system_tray(window, cx);
+                                        if let Some(tray) = app.tray_controller.as_ref() {
+                                            tray.restore_main_window();
+                                        }
                                         let msg = err.to_string();
                                         app.app_update_state = AppUpdateUiState::Error {
                                             message: msg.clone(),

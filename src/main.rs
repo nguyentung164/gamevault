@@ -47,6 +47,19 @@ use gpui_kit::{
 use std::sync::Arc;
 
 fn main() {
+    // Enforce single live instance on Windows (skip during debug screenshot tour):
+    // double-clicking the desktop/taskbar icon when minimized to System Tray wakes the existing window
+    // instead of spawning a duplicate process that locks GameVault.exe during self-updates.
+    let shot_tour_env = cfg!(debug_assertions) && std::env::var_os("GAMEVAULT_SHOT_TOUR").is_some();
+    let _single_instance_guard = if shot_tour_env {
+        None
+    } else {
+        match tray::SingleInstanceGuard::acquire_or_activate_existing() {
+            Some(guard) => Some(guard),
+            None => return,
+        }
+    };
+
     // Clean up any leftover `.exe.old` / `.exe.new` / cached files from a previous self-update.
     app_updater::cleanup_stale_files();
 

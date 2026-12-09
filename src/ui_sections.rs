@@ -930,10 +930,9 @@ impl GameVaultApp {
                             this.toggle_sidebar(window, cx);
                         }))
                         .child(
-                            div()
-                                .size(px(12.))
-                                .rounded(px(4.))
-                                .bg(accent),
+                            img(themes::app_logo_image())
+                                .size(px(26.))
+                                .object_fit(ObjectFit::Contain),
                         ),
                 )
                 .child(
@@ -1288,7 +1287,11 @@ impl GameVaultApp {
                             .items_center()
                             .gap_2()
                             .flex_shrink_0()
-                            .child(div().size(px(10.)).rounded(px(4.)).bg(accent))
+                            .child(
+                                img(themes::app_logo_image())
+                                    .size(px(22.))
+                                    .object_fit(ObjectFit::Contain),
+                            )
                             .child(
                                 div()
                                     .flex()

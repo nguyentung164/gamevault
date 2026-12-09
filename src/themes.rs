@@ -2,11 +2,22 @@
 
 use crate::models::{StudioAccent, ThemePreset, UiFont, clamp_ui_font_size};
 use gpui_kit::component::{Colorize as _, Theme, ThemeColor, ThemeMode};
-use gpui_kit::{App, Hsla, Rgba, SharedString, Window, hsla, px, rgb, transparent_black};
+use gpui_kit::{App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, hsla, px, rgb, transparent_black};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Embedded transparent squircle GameVault app logo (128x128 PNG) cached in GPU memory for
+/// Sidebar brand header, Compact Icon Rail, Dashboard crest and Settings → About.
+const APP_LOGO_PNG_BYTES: &[u8] = include_bytes!("../assets/gamevault-logo-128.png");
+static APP_LOGO_IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+
+pub fn app_logo_image() -> Arc<Image> {
+    APP_LOGO_IMAGE
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_LOGO_PNG_BYTES.to_vec())))
+        .clone()
+}
 
 /// Monospace font matching FM27 Studio (`--font-mono`) for versions, shortcuts, telemetry & paths.
 pub const STUDIO_MONO_FONT: &str = "JetBrains Mono";
@@ -945,6 +956,12 @@ mod tests {
             assert!(bytes.len() > 16_000, "bundled font payload looks truncated");
             assert_eq!(&bytes[0..4], &[0x00, 0x01, 0x00, 0x00], "expected TrueType sfnt header");
         }
+        assert!(APP_LOGO_PNG_BYTES.len() > 4_000, "bundled app logo looks truncated");
+        assert_eq!(
+            &APP_LOGO_PNG_BYTES[0..8],
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+            "expected valid PNG magic header for embedded GameVault logo"
+        );
         let mut font_names = std::collections::HashSet::new();
         for f in UiFont::ALL {
             assert!(!f.family_name().is_empty());

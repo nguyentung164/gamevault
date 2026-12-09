@@ -19,10 +19,47 @@ pub enum TrayEvent {
     Quit,
 }
 
-/// Owned handle to the Windows System Tray thread. Dropping it removes the tray icon cleanly.
+/// Owned handle to the Windows System Tray thread. Dropping it synchronously removes the tray icon
+/// from the taskbar notification area and cleanly stops the background message loop.
 pub struct TrayController {
     #[cfg(windows)]
     tray_hwnd: isize,
+    #[cfg(windows)]
+    join_handle: Option<thread::JoinHandle<()>>,
+}
+
+/// Process-lifetime single-instance guard on Windows so double-clicking the desktop/taskbar icon
+/// while GameVault is hidden in the System Tray wakes the existing window instead of spawning a
+/// duplicate process that locks `GameVault.exe` during in-app updates.
+pub struct SingleInstanceGuard {
+    #[cfg(windows)]
+    mutex_handle: isize,
+}
+
+impl SingleInstanceGuard {
+    /// Acquire the single-instance lock. If another live instance holds it (after waiting briefly
+    /// for any in-progress self-update relaunch handoff), signals that instance to restore its
+    /// window and returns `None` so this duplicate process can exit cleanly.
+    pub fn acquire_or_activate_existing() -> Option<Self> {
+        #[cfg(windows)]
+        {
+            win32::acquire_single_instance_or_activate().map(|h| Self { mutex_handle: h })
+        }
+        #[cfg(not(windows))]
+        {
+            Some(Self {})
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            win32::release_single_instance(self.mutex_handle);
+            self.mutex_handle = 0;
+        }
+    }
 }
 
 impl TrayController {
@@ -67,7 +104,8 @@ impl Drop for TrayController {
     fn drop(&mut self) {
         #[cfg(windows)]
         {
-            win32::shutdown_tray(self.tray_hwnd);
+            win32::shutdown_tray(self.tray_hwnd, self.join_handle.take());
+            self.tray_hwnd = 0;
         }
     }
 }
@@ -83,6 +121,8 @@ mod win32 {
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
     const WM_APP_TRAY: u32 = 0x8000 + 42;
+    const WM_APP_RESTORE: u32 = 0x8000 + 43;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
     const WM_LBUTTONUP: isize = 0x0202;
     const WM_LBUTTONDBLCLK: isize = 0x0203;
     const WM_RBUTTONUP: isize = 0x0205;
@@ -117,6 +157,7 @@ mod win32 {
     static TRAY_SENDER: OnceLock<Mutex<Option<mpsc::Sender<TrayEvent>>>> = OnceLock::new();
     static TRAY_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
     static MAIN_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+    static OWNED_TRAY_ICON_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 
     type WndProc = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
     type EnumWindowsProc = unsafe extern "system" fn(isize, isize) -> i32;
@@ -173,6 +214,13 @@ mod win32 {
     unsafe extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
         fn GetCurrentProcessId() -> u32;
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
     #[link(name = "user32")]
@@ -204,6 +252,8 @@ mod win32 {
         fn PostMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn PostQuitMessage(n_exit_code: i32);
         fn DestroyWindow(h_wnd: isize) -> i32;
+        fn DestroyIcon(h_icon: isize) -> i32;
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
         fn LoadImageW(
             h_inst: isize,
             name: *const u16,
@@ -397,6 +447,11 @@ mod win32 {
                 }
                 0
             }
+            WM_APP_RESTORE => {
+                restore_main_window();
+                emit_event(TrayEvent::Show);
+                0
+            }
             WM_CLOSE => {
                 unsafe {
                     let mut nid: NotifyIconDataW = zeroed();
@@ -404,6 +459,10 @@ mod win32 {
                     nid.h_wnd = hwnd;
                     nid.u_id = 1;
                     Shell_NotifyIconW(NIM_DELETE, &nid);
+                    let owned_icon = OWNED_TRAY_ICON_GLOBAL.swap(0, Ordering::AcqRel);
+                    if owned_icon != 0 {
+                        DestroyIcon(owned_icon);
+                    }
                     DestroyWindow(hwnd);
                 }
                 0
@@ -427,7 +486,7 @@ mod win32 {
 
         let (ready_tx, ready_rx) = mpsc::channel::<isize>();
 
-        thread::Builder::new()
+        let join_handle = thread::Builder::new()
             .name("gamevault-tray".into())
             .spawn(move || unsafe {
                 let h_instance = GetModuleHandleW(null());
@@ -472,7 +531,9 @@ mod win32 {
                 // Prefer embedded native GameVault EXE icon resource #1; fall back to default app icon
                 let mut h_icon =
                     LoadImageW(h_instance, 1usize as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
-                if h_icon == 0 {
+                if h_icon != 0 {
+                    OWNED_TRAY_ICON_GLOBAL.store(h_icon, Ordering::Release);
+                } else {
                     h_icon = LoadIconW(0, IDI_APPLICATION as *const u16);
                 }
 
@@ -490,6 +551,10 @@ mod win32 {
 
                 let added = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
                 if !added {
+                    let owned_icon = OWNED_TRAY_ICON_GLOBAL.swap(0, Ordering::AcqRel);
+                    if owned_icon != 0 {
+                        DestroyIcon(owned_icon);
+                    }
                     DestroyWindow(hwnd);
                     let _ = ready_tx.send(0);
                     return;
@@ -507,15 +572,83 @@ mod win32 {
 
         let hwnd = ready_rx.recv().ok()?;
         if hwnd == 0 {
+            let _ = join_handle.join();
             return None;
         }
-        Some((TrayController { tray_hwnd: hwnd }, rx))
+        Some((
+            TrayController {
+                tray_hwnd: hwnd,
+                join_handle: Some(join_handle),
+            },
+            rx,
+        ))
     }
 
-    pub fn shutdown_tray(tray_hwnd: isize) {
+    pub fn shutdown_tray(tray_hwnd: isize, join_handle: Option<thread::JoinHandle<()>>) {
         if tray_hwnd != 0 {
             unsafe {
+                // Immediately remove notification icon synchronously before closing the hidden tray window
+                let mut nid: NotifyIconDataW = zeroed();
+                nid.cb_size = size_of::<NotifyIconDataW>() as u32;
+                nid.h_wnd = tray_hwnd;
+                nid.u_id = 1;
+                Shell_NotifyIconW(NIM_DELETE, &nid);
                 PostMessageW(tray_hwnd, WM_CLOSE, 0, 0);
+            }
+            TRAY_HWND_GLOBAL.compare_exchange(
+                tray_hwnd,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .ok();
+        }
+        if let Some(handle) = join_handle {
+            for _ in 0..40 {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+    }
+
+    pub fn acquire_single_instance_or_activate() -> Option<isize> {
+        let mutex_name = to_wide("Local\\GameVault_SingleInstance_v1");
+        let class_name = to_wide("GameVaultTrayWindowClass");
+        // Retry briefly (~1.8s) so an in-app self-update relaunch seamlessly inherits the mutex
+        // while the outgoing process finishes exiting.
+        for attempt in 0..12 {
+            unsafe {
+                let handle = CreateMutexW(null(), 0, mutex_name.as_ptr());
+                if handle.is_null() {
+                    return Some(0); // fail open if OS refuses mutex
+                }
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    return Some(handle as isize);
+                }
+                CloseHandle(handle);
+            }
+            if attempt < 11 {
+                thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+
+        // Another live GameVault instance is running — wake & foreground it!
+        unsafe {
+            let existing = FindWindowW(class_name.as_ptr(), null());
+            if existing != 0 {
+                PostMessageW(existing, WM_APP_RESTORE, 0, 0);
+            }
+        }
+        None
+    }
+
+    pub fn release_single_instance(handle: isize) {
+        if handle != 0 {
+            unsafe {
+                CloseHandle(handle as *mut c_void);
             }
         }
     }

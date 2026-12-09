@@ -11,15 +11,23 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/gamevault.ico");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     let assets_dir = manifest_dir.join("assets");
     let _ = fs::create_dir_all(&assets_dir);
     let ico_path = assets_dir.join("gamevault.ico");
 
-    if let Err(err) = generate_gamevault_ico(&ico_path) {
-        println!("cargo:warning=Could not generate assets/gamevault.ico: {err}");
-        return;
+    // Preserve our curated multi-resolution Emerald Vault Cube icon (`assets/gamevault.ico`: 16..256px).
+    // Only synthesize the procedural fallback if the checked-in icon file is missing.
+    let has_curated_ico = fs::metadata(&ico_path)
+        .map(|m| m.is_file() && m.len() >= 1024)
+        .unwrap_or(false);
+    if !has_curated_ico {
+        if let Err(err) = generate_gamevault_ico(&ico_path) {
+            println!("cargo:warning=Could not generate assets/gamevault.ico: {err}");
+            return;
+        }
     }
 
     #[cfg(target_os = "windows")]

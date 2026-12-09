@@ -623,11 +623,9 @@ impl GameVaultApp {
                                             .object_fit(ObjectFit::Cover)
                                             .into_any_element()
                                     } else {
-                                        div()
-                                            .text_base()
-                                            .font_bold()
-                                            .text_color(accent)
-                                            .child("GV")
+                                        img(crate::themes::app_logo_image())
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain)
                                             .into_any_element()
                                     }),
                             )
