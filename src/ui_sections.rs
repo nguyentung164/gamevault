@@ -71,6 +71,7 @@ impl GameVaultApp {
             ActiveTab::History => "Bảng tin web",
             ActiveTab::VietHoa => "Việt hóa Studio",
             ActiveTab::Cleaner => "Dọn rác & Trùng lặp",
+            ActiveTab::DiskUsage => "Dung lượng ổ đĩa",
             ActiveTab::Folders => "Thư mục quét",
             ActiveTab::Sites => "Trang nguồn",
             ActiveTab::Settings => "Cài đặt",
@@ -1069,6 +1070,20 @@ impl GameVaultApp {
                 )
                 .child(
                     rail_item(
+                        "rail-disk-usage",
+                        "Dung lượng ổ đĩa".to_string(),
+                        IconName::ChartPie,
+                        is_tab_active(ActiveTab::DiskUsage),
+                        None,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.sidebar_navigate(ActiveTab::DiskUsage, window, cx);
+                    })),
+                )
+                .child(
+                    rail_item(
                         "rail-folders",
                         format!("Thư mục quét ({folders_count})"),
                         IconName::FolderOpen,
@@ -1517,6 +1532,21 @@ impl GameVaultApp {
                                     )
                                     .child(
                                         nav_row(
+                                            "nav-disk-usage",
+                                            "Dung lượng ổ đĩa",
+                                            IconName::ChartPie,
+                                            is_tab_active(ActiveTab::DiskUsage),
+                                            None,
+                                            None,
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sidebar_navigate(ActiveTab::DiskUsage, window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        nav_row(
                                             "nav-folders",
                                             "Thư mục quét",
                                             IconName::FolderOpen,
@@ -1818,6 +1848,7 @@ impl GameVaultApp {
                 "Tra cứu 5 kho VN, quét công nghệ Engine, Auto-Translator Unity & Tự dịch bằng AI/Sub",
             ),
             ActiveTab::Cleaner => ("Dọn rác & Trùng lặp", "Giải phóng dung lượng và phát hiện bản cài trùng"),
+            ActiveTab::DiskUsage => ("Dung lượng ổ đĩa", "Xem dung lượng từng game trên mỗi ổ đĩa"),
             ActiveTab::Folders => ("Thư mục quét", "Các thư mục chứa game tự động quét và theo dõi"),
             ActiveTab::Sites => ("Trang web nguồn", "Nguồn kiểm tra phiên bản mới và link tải"),
             ActiveTab::Settings => ("Cài đặt & Giao diện", "Chủ đề màu sắc, tự động kiểm tra và phím tắt"),

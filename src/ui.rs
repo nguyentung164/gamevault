@@ -80,6 +80,7 @@ pub enum ActiveTab {
     History,
     VietHoa,
     Cleaner,
+    DiskUsage,
     Folders,
     Sites,
     Settings,
@@ -317,6 +318,7 @@ pub struct GameVaultApp {
 
     // Real Windows drive free/total disk space stats & active playtime session
     pub drive_stats: HashMap<String, DriveDiskInfo>,
+    pub(crate) disk_usage: crate::ui_disk_usage::DiskUsageState,
     pub folder_exists: HashMap<String, bool>,
     pub running_game_id: Option<String>,
     art_checked_ids: HashSet<String>,
@@ -763,6 +765,7 @@ impl GameVaultApp {
             resizing_table_col: None,
             bulk_select_mode: false,
             drive_stats: HashMap::new(),
+            disk_usage: crate::ui_disk_usage::DiskUsageState::default(),
             folder_exists: HashMap::new(),
             running_game_id: None,
             art_checked_ids: HashSet::new(),
@@ -969,7 +972,11 @@ impl GameVaultApp {
     pub fn refresh_drive_stats(&mut self) {
         let mut drives = Vec::new();
         for g in &self.data.games {
-            drives.push(g.drive.clone());
+            if g.drive.trim().is_empty() {
+                drives.push(extract_drive_label(&g.path));
+            } else {
+                drives.push(g.drive.clone());
+            }
         }
         self.folder_exists.clear();
         for f in &self.data.scan_folders {
@@ -2756,6 +2763,7 @@ impl Render for GameVaultApp {
                         ActiveTab::History => self.render_history_view(window, cx),
                         ActiveTab::VietHoa => self.render_viethoa_view(window, cx),
                         ActiveTab::Cleaner => self.render_cleaner_view(window, cx),
+                        ActiveTab::DiskUsage => self.render_disk_usage_view(window, cx),
                         ActiveTab::Folders => self.render_folders_view(window, cx),
                         ActiveTab::Sites => self.render_sites_view(window, cx),
                         ActiveTab::Settings => self.render_settings_view(window, cx),

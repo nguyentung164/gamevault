@@ -1998,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "gamevault"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "chrono",

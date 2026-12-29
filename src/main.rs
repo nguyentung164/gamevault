@@ -25,6 +25,7 @@ mod tray;
 mod ui;
 mod ui_actions;
 mod ui_dashboard;
+mod ui_disk_usage;
 mod ui_inspector_tabs;
 mod ui_overlays;
 mod ui_sections;

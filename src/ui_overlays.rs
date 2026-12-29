@@ -3424,6 +3424,16 @@ fn build_palette_commands(
             action: PaletteAction::SwitchTab(ActiveTab::Cleaner),
         },
         PaletteCommand {
+            id: "tab-disk-usage".into(),
+            title: "Mở Dung lượng ổ đĩa".into(),
+            subtitle: "Xem dung lượng từng game trên mỗi ổ đĩa".into(),
+            shortcut: None,
+            keywords: "disk usage storage dung luong o dia game".into(),
+            icon: IconName::ChartPie,
+            theme_preview: None,
+            action: PaletteAction::SwitchTab(ActiveTab::DiskUsage),
+        },
+        PaletteCommand {
             id: "tab-viethoa".into(),
             title: "Mở tra cứu Việt hóa Game PC".into(),
             subtitle: "Tìm bản Việt hóa trên Cánh Cụt Team, The Red Team, Mê Việt Hóa, Game Thuần Việt...".into(),

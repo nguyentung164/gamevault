@@ -38,7 +38,7 @@ const ALL_JUNK_KINDS: [JunkKind; 4] = [
     JunkKind::ForeignLanguagePack,
 ];
 
-fn disk_usage_color(used_pct: f32, cx: &Context<GameVaultApp>) -> Hsla {
+pub(crate) fn disk_usage_color(used_pct: f32, cx: &Context<GameVaultApp>) -> Hsla {
     if used_pct >= 92.0 {
         cx.theme().danger
     } else if used_pct > 85.0 {
@@ -134,8 +134,8 @@ fn drive_fill_badge(used_pct: f32, cx: &Context<GameVaultApp>) -> gpui_kit::Div 
         .child(format!("{used_pct:.0}% đầy"))
 }
 
-/// Unified 56px page header used by Release Radar & Cleaner pages (Linear/Raycast style).
-fn page_header(
+/// Shared header for dashboard and tool pages.
+pub(crate) fn page_header(
     icon: IconName,
     accent: Hsla,
     title: &'static str,
